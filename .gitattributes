@@ -1,0 +1,20 @@
+* text=auto
+
+*.c     text eol=lf
+*.h     text eol=lf
+*.S     text eol=lf
+*.inc   text eol=lf
+*.sh    text eol=lf
+*.py    text eol=lf
+*.md    text eol=lf
+*.txt   text eol=lf
+*.json  text eol=lf
+*.ld    text eol=lf
+*.map   text eol=lf
+LICENSE text eol=lf
+
+*.so    binary
+*.bin   binary
+*.elf   binary
+*.png   binary
+*.zip   binary

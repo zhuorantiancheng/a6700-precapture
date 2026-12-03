@@ -1,0 +1,385 @@
+=== A6700 PreCap Collect Session (stage4-precap-v5.7.3-safecave-heal) ===
+[COLLECT_META] utc=1970-01-01T00:00:16Z armed=0 hooks=0x0 mode=Time (ms) time=0.5s trig=Half-Press(S1) headroom=6
+=== A6700 PreCap boot utc=1970-01-01T00:00:16Z module=stage4-precap-v5.7.3-safecave-heal appfw=0x7f50975000 ===
+[BOOT_ENV] ready=1 locked=0 uipc=1 safe_stop=0 armed=0 hooks=0 mask=0x0 ap_patch=1
+[BOOT_CFG] mode=Time (ms) time=0.5s trig=Half-Press(S1) headroom=6
+[BOOT_MAP] shutter_set=0x8d37388 reg_set=0x8d2d3a4 reg_act=0x8d2d3a8 inh=0xe2ef818 1b3d=0x8d9bcf0
+[BOOT_SHUTTER] now=electronic restore_pending=0 orig=0
+[RUNBOOK] 1) arm pre-capture, shoot 3, wait for the card LED to go out
+[RUNBOOK] 2) turn pre-capture OFF, then press PLAY (this is the gate test)
+[RUNBOOK] 3) shoot a normal burst of 3, then stop Collect Mode
+[PLAY_MAP] gate system_mode=0x8d2e298/w af_on_state=0x8d2e398/w g3=0x8d356bc/b g4=0x8d86ebc/w still_img_shoot=0x8d2d058/w still_shoot=0x8d2d068/w inh_start_play=0xe2ef818/b
+[PLAY_MAP] key=0x8d7e0b4 reg_set=0x8d2d3a4 reg_act=0x8d2d3a8 excl_base=0x8d0e450 stride=24 appfw_base=0x7f50975000
+[GROUP_MAP] gtype=0x8d2d59c gid=0x8d33ce8 gnum=0x8d343c8 gnum=0x8d343c8 disp=0x8d3832c  (gtype 0=NONE 1=CONTINUATION; disp 0=ON 1=OFF)
+[T=000000ms] mono_ms=16348 cap=0x0 d37=0 d3C=0 d30=00000000000000000000000000000000 G=00000000 ctrl=(st=0,q=0,m=0,lim=0) ts=(en=0,cnt=0) inf=0 pool=(a=0,f=0,u=0,lim=24,ref=0) sess=(v=0,0,0 p=0,0,0) acct=(m04=0,m08=0,bud=0,c18=0) 1b3d=0 cp_state=empty s4=(preq=0,vdf=0/0,ovw=0,prn=0,tok=0) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8d0,end=f7a8d0)
+[PLAY_GATE] utc=00:00:16Z mono_ms=16355 system_mode=2 af_on_state=0 g3=0 g4=0 still_img_shoot=0 still_shoot=0 inh_start_play=0 key=0 reg_set=0 reg_act=0 blocking=no
+[GROUP] utc=00:00:16Z mono_ms=16364 gtype=1 gid=120 pcand=0 prov=0 disp=0 dgexp=1 slideshow=1 gtype_name=CONTINUATION first=1
+still(0x04BD)=1 generic(0x04B2)=1
+[T=005500ms] mono_ms=22354 cap=0x0 d37=0 d3C=0 d30=00000000000000000000000000000000 G=10110132 ctrl=(st=0,q=0,m=0,lim=0) ts=(en=0,cnt=0) inf=0 pool=(a=0,f=0,u=0,lim=24,ref=0) sess=(v=0,0,0 p=0,0,0) acct=(m04=0,m08=0,bud=0,c18=0) 1b3d=0 cp_state=stage4 s4=(preq=0,vdf=0/0,ovw=0,prn=0,tok=0) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8d0,end=f7a8d0)
+[PLAY_GATE] utc=00:00:23Z mono_ms=23296 system_mode=2 af_on_state=1 g3=0 g4=0 still_img_shoot=0 still_shoot=0 inh_start_play=0 key=0 reg_set=0 reg_act=0 blocking=yes
+[PLAY_ATTEMPT] utc=00:00:23Z mono_ms=23296 key=0 blocking=af_on_state reg_set=0 reg_act=0 pipe=(st=0,q=0,tok=0,ref=0,inf=0,ts=0) verdict=REFUSE
+[PLAY_BLOCK] mono_ms=23296 blocking=af_on_state(0x8d2e398=1) unreadable=0x00
+[PLAY_EXCL] mono_ms=23296 nonzero=0066:00000ec9,0076:00000efe,007f:00000f47,0144:000013ff,0226:000022e8,022a:000022f1,04bc:00003350,06f9:0000402e,06fa:00004032,06fd:0000403c,06fe:00004041,06ff:00004044,0706:0000405d,0707:0000405f,070e:00004070,0732:00004116,078b:000042a1,078c:000042a4,078d:000042a5,0795:000042ce,079d:000042f2,079e:000042f4,08f8:00004b5d,08f9:00004b61 unreadable=0x000000
+[T=006500ms] mono_ms=23432 cap=0x1 d37=1 d3C=13 d30=000000000000000186e1cc020d000000 G=10110132 ctrl=(st=1,q=1,m=0,lim=500) ts=(en=0,cnt=0) inf=2 pool=(a=4,f=0,u=4,lim=24,ref=3) sess=(v=0,0,0 p=0,0,0) acct=(m04=2,m08=3,bud=0,c18=3) 1b3d=0 cp_state=stage4 s4=(preq=1,vdf=1/0,ovw=0,prn=0,tok=1) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8d0,end=f7a8d0)
+[PLAY_GATE] utc=00:00:23Z mono_ms=23442 system_mode=2 af_on_state=0 g3=0 g4=0 still_img_shoot=0 still_shoot=0 inh_start_play=0 key=0 reg_set=0 reg_act=0 blocking=no
+[PLAY_ATTEMPT] utc=00:00:23Z mono_ms=23442 key=0 blocking=none reg_set=0 reg_act=0 pipe=(st=1,q=1,tok=1,ref=3,inf=2,ts=0) verdict=ALLOW
+[PLAY_BLOCK] mono_ms=23442 blocking=none unreadable=0x00
+[PLAY_EXCL] mono_ms=23442 nonzero=0066:00000ec9,0076:00000efe,007f:00000f47,0144:000013ff,0226:000022e8,022a:000022f1,04bc:00003350,06f9:0000402e,06fa:00004032,06fd:0000403c,06fe:00004041,06ff:00004044,0706:0000405d,0707:0000405f,070e:00004070,0732:00004116,078b:000042a1,078c:000042a4,078d:000042a5,0795:000042ce,079d:000042f2,079e:000042f4,08f8:00004b5d,08f9:00004b61 unreadable=0x000000
+[WIN_BEGIN] utc=00:00:23Z mono_ms=23476 kind=PRECAP tok=1
+[T=006600ms] mono_ms=23585 cap=0x1 d37=1 d3C=13 d30=000000000000000186e1cc020d000000 G=10110132 ctrl=(st=0,q=0,m=0,lim=500) ts=(en=0,cnt=0) inf=0 pool=(a=4,f=4,u=0,lim=24,ref=0) sess=(v=0,0,0 p=0,0,0) acct=(m04=2,m08=3,bud=0,c18=3) 1b3d=0 cp_state=stage4 s4=(preq=2,vdf=2/2,ovw=0,prn=0,tok=0) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8d0,end=f7a8d0)
+[WIN] mono_ms=23595 +119ms reg_set =0 (first)
+[WIN] mono_ms=23595 +119ms reg_act =0 (first)
+[WIN] mono_ms=23595 +119ms inh =0 (first)
+[WIN] mono_ms=23595 +119ms mode =2 (first)
+[WIN] mono_ms=23595 +119ms af =0 (first)
+[WIN] mono_ms=23595 +119ms g3 =0 (first)
+[WIN] mono_ms=23595 +119ms g4 =0 (first)
+[WIN] mono_ms=23595 +119ms shoot_st =0 (first)
+[WIN] mono_ms=23595 +119ms shoot_st2 =0 (first)
+[WIN] mono_ms=23595 +119ms excl_78b =17057 (first)
+[WIN] mono_ms=23595 +119ms gtype =1 (first)
+[WIN] mono_ms=23595 +119ms gid =120 (first)
+[WIN] mono_ms=23595 +119ms cp_inf =0 (first)
+[WIN] mono_ms=23595 +119ms ctx_mode =0 (first)
+[WIN] mono_ms=23595 +119ms cp_plan =0 (first)
+[WIN] mono_ms=23595 +119ms cp_18 =3 (first)
+[WIN] mono_ms=23595 +119ms cp_1C =0 (first)
+[T=007200ms] mono_ms=24352 cap=0x1 d37=1 d3C=13 d30=00000000000000016b23eb020d000000 G=10110132 ctrl=(st=0,q=0,m=0,lim=500) ts=(en=0,cnt=0) inf=2 pool=(a=6,f=4,u=2,lim=24,ref=3) sess=(v=0,0,0 p=0,0,0) acct=(m04=6,m08=3,bud=0,c18=2) 1b3d=0 cp_state=stage4 s4=(preq=2,vdf=2/2,ovw=0,prn=0,tok=0) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8d0,end=f7a8d0)
+[PLAY_GATE] utc=00:00:24Z mono_ms=24360 system_mode=2 af_on_state=1 g3=0 g4=0 still_img_shoot=0 still_shoot=0 inh_start_play=0 key=0 reg_set=0 reg_act=0 blocking=yes
+[PLAY_ATTEMPT] utc=00:00:24Z mono_ms=24360 key=0 blocking=af_on_state reg_set=0 reg_act=0 pipe=(st=0,q=0,tok=0,ref=3,inf=2,ts=0) verdict=REFUSE
+[PLAY_BLOCK] mono_ms=24360 blocking=af_on_state(0x8d2e398=1) unreadable=0x00
+[PLAY_EXCL] mono_ms=24360 nonzero=0066:00000ec9,0076:00000efe,007f:00000f47,0144:000013ff,0226:000022e8,022a:000022f1,04bc:00003350,06f9:0000402e,06fa:00004032,06fd:0000403c,06fe:00004041,06ff:00004044,0706:0000405d,0707:0000405f,070e:00004070,0732:00004116,078b:000042a1,078c:000042a4,078d:000042a5,0795:000042ce,079d:000042f2,079e:000042f4,08f8:00004b5d,08f9:00004b61 unreadable=0x000000
+[WIN] mono_ms=24395 +919ms af 0->1
+[WIN] mono_ms=24395 +919ms cp_inf 0->2
+[WIN] mono_ms=24395 +919ms cp_18 3->2
+[WIN] mono_ms=24395 +919ms cp_1C 0->272151232
+[T=007300ms] mono_ms=24530 cap=0x1 d37=1 d3C=13 d30=00000000000000016b23eb020d000000 G=10110132 ctrl=(st=1,q=2,m=0,lim=500) ts=(en=0,cnt=0) inf=4 pool=(a=10,f=4,u=6,lim=24,ref=5) sess=(v=0,0,0 p=0,0,0) acct=(m04=6,m08=3,bud=0,c18=4) 1b3d=0 cp_state=stage4 s4=(preq=4,vdf=4/2,ovw=0,prn=0,tok=2) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8d0,end=f7a8d0)
+[WIN] mono_ms=24539 +1063ms cp_inf 2->4
+[WIN] mono_ms=24539 +1063ms cp_18 2->4
+[T=007400ms] mono_ms=24661 cap=0x1 d37=1 d3C=13 d30=00000000000000016b23eb020d000000 G=10110132 ctrl=(st=1,q=3,m=0,lim=500) ts=(en=0,cnt=0) inf=5 pool=(a=14,f=4,u=10,lim=24,ref=6) sess=(v=0,0,0 p=0,0,0) acct=(m04=6,m08=3,bud=0,c18=5) 1b3d=0 cp_state=stage4 s4=(preq=5,vdf=5/2,ovw=0,prn=0,tok=4) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8d0,end=f7a8d0)
+[WIN] mono_ms=24671 +1195ms cp_inf 4->5
+[WIN] mono_ms=24671 +1195ms cp_18 4->5
+[T=007500ms] mono_ms=24795 cap=0x1 d37=1 d3C=13 d30=00000000000000016b23eb020d000000 G=10110132 ctrl=(st=1,q=5,m=0,lim=500) ts=(en=0,cnt=0) inf=7 pool=(a=16,f=4,u=12,lim=24,ref=8) sess=(v=0,0,0 p=0,0,0) acct=(m04=6,m08=3,bud=0,c18=7) 1b3d=0 cp_state=stage4 s4=(preq=7,vdf=7/2,ovw=0,prn=0,tok=5) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8d0,end=f7a8d0)
+[WIN] mono_ms=24804 +1328ms cp_inf 5->7
+[WIN] mono_ms=24804 +1328ms cp_18 5->7
+[T=007600ms] mono_ms=24922 cap=0x1 d37=1 d3C=13 d30=00000000000000016b23eb020d000000 G=10110132 ctrl=(st=1,q=5,m=0,lim=500) ts=(en=0,cnt=0) inf=7 pool=(a=18,f=6,u=12,lim=24,ref=8) sess=(v=0,0,0 p=0,0,0) acct=(m04=6,m08=3,bud=0,c18=8) 1b3d=0 cp_state=stage4 s4=(preq=8,vdf=8/3,ovw=0,prn=1,tok=5) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8d0,end=f7a8d0)
+[WIN] mono_ms=24931 +1455ms cp_18 7->8
+[T=007700ms] mono_ms=25044 cap=0x1 d37=1 d3C=13 d30=00000000000000016b23eb020d000000 G=10110132 ctrl=(st=1,q=5,m=0,lim=500) ts=(en=0,cnt=0) inf=6 pool=(a=22,f=10,u=12,lim=24,ref=7) sess=(v=0,0,0 p=0,0,0) acct=(m04=6,m08=3,bud=0,c18=9) 1b3d=0 cp_state=stage4 s4=(preq=10,vdf=10/5,ovw=0,prn=3,tok=5) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8d0,end=f7a8d0)
+[WIN] mono_ms=25054 +1578ms cp_18 8->10
+[T=007800ms] mono_ms=25165 cap=0x1 d37=1 d3C=13 d30=00000000000000016b23eb020d000000 G=10110132 ctrl=(st=1,q=5,m=0,lim=500) ts=(en=0,cnt=0) inf=7 pool=(a=24,f=12,u=12,lim=24,ref=8) sess=(v=0,0,0 p=0,0,0) acct=(m04=6,m08=3,bud=0,c18=11) 1b3d=0 cp_state=stage4 s4=(preq=11,vdf=11/6,ovw=0,prn=4,tok=5) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8d0,end=f7a8d0)
+[WIN] mono_ms=25175 +1699ms cp_18 10->11
+[T=007900ms] mono_ms=25290 cap=0x1 d37=1 d3C=13 d30=00000000000000016b23eb020d000000 G=10110132 ctrl=(st=1,q=5,m=0,lim=500) ts=(en=0,cnt=0) inf=7 pool=(a=26,f=14,u=12,lim=24,ref=8) sess=(v=0,0,0 p=0,0,0) acct=(m04=6,m08=3,bud=0,c18=12) 1b3d=0 cp_state=stage4 s4=(preq=12,vdf=12/7,ovw=0,prn=5,tok=5) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8d0,end=f7a8d0)
+[WIN] mono_ms=25321 +1845ms cp_18 11->13
+[T=008000ms] mono_ms=25458 cap=0x1 d37=1 d3C=13 d30=00000000000000016b23eb020d000000 G=10110132 ctrl=(st=1,q=5,m=0,lim=500) ts=(en=0,cnt=0) inf=7 pool=(a=30,f=18,u=12,lim=24,ref=8) sess=(v=0,0,0 p=0,0,0) acct=(m04=6,m08=3,bud=0,c18=14) 1b3d=0 cp_state=stage4 s4=(preq=14,vdf=14/9,ovw=0,prn=7,tok=5) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8d0,end=f7a8d0)
+[WIN] mono_ms=25493 +2017ms cp_inf 7->6
+[WIN] mono_ms=25493 +2017ms cp_18 13->14
+[T=008100ms] mono_ms=25668 cap=0x1 d37=1 d3C=13 d30=00000000000000016b23eb020d000000 G=10110132 ctrl=(st=1,q=5,m=0,lim=500) ts=(en=0,cnt=0) inf=6 pool=(a=36,f=22,u=14,lim=24,ref=8) sess=(v=0,0,0 p=0,0,0) acct=(m04=6,m08=3,bud=0,c18=16) 1b3d=0 cp_state=stage4 s4=(preq=16,vdf=16/11,ovw=0,prn=9,tok=6) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8d0,end=f7a8d0)
+[WIN] mono_ms=25700 +2224ms cp_inf 6->7
+[WIN] mono_ms=25700 +2224ms cp_18 14->17
+[T=008200ms] mono_ms=25867 cap=0x1 d37=1 d3C=13 d30=00000000000000016b23eb020d000000 G=10110132 ctrl=(st=1,q=5,m=0,lim=500) ts=(en=0,cnt=0) inf=7 pool=(a=40,f=28,u=12,lim=24,ref=7) sess=(v=0,0,0 p=0,0,0) acct=(m04=6,m08=3,bud=0,c18=19) 1b3d=0 cp_state=stage4 s4=(preq=19,vdf=19/14,ovw=0,prn=12,tok=5) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8d0,end=f7a8d0)
+[WIN] mono_ms=25906 +2430ms cp_18 17->19
+[T=008300ms] mono_ms=26048 cap=0x1 d37=1 d3C=13 d30=00000000000000016b23eb020d000000 G=10110132 ctrl=(st=0,q=0,m=0,lim=500) ts=(en=0,cnt=0) inf=1 pool=(a=42,f=42,u=0,lim=24,ref=0) sess=(v=0,0,0 p=0,0,0) acct=(m04=6,m08=3,bud=0,c18=20) 1b3d=0 cp_state=stage4 s4=(preq=21,vdf=21/21,ovw=0,prn=13,tok=0) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8d0,end=f7a8d0)
+[WIN] mono_ms=26077 +2601ms cp_inf 7->1
+[WIN] mono_ms=26077 +2601ms cp_18 19->20
+[WIN] mono_ms=26077 +2601ms cp_1C 272151232->0
+[PLAY_GATE] utc=00:00:26Z mono_ms=26210 system_mode=2 af_on_state=0 g3=0 g4=0 still_img_shoot=0 still_shoot=0 inh_start_play=0 key=0 reg_set=0 reg_act=0 blocking=no
+[PLAY_ATTEMPT] utc=00:00:26Z mono_ms=26210 key=0 blocking=none reg_set=0 reg_act=0 pipe=(st=0,q=0,tok=0,ref=0,inf=1,ts=0) verdict=ALLOW
+[PLAY_BLOCK] mono_ms=26210 blocking=none unreadable=0x00
+[PLAY_EXCL] mono_ms=26210 nonzero=0066:00000ec9,0076:00000efe,007f:00000f47,0144:000013ff,0226:000022e8,022a:000022f1,04bc:00003350,06f9:0000402e,06fa:00004032,06fd:0000403c,06fe:00004041,06ff:00004044,0706:0000405d,0707:0000405f,070e:00004070,0732:00004116,078b:000042a1,078c:000042a4,078d:000042a5,0795:000042ce,079d:000042f2,079e:000042f4,08f8:00004b5d,08f9:00004b61 unreadable=0x000000
+[WIN] mono_ms=26244 +2768ms af 1->0
+[WIN_END] utc=00:00:32Z mono_ms=32359 kind=PRECAP dur=8883ms samples=76 changes=40
+[GROUP_SNAP] mono_ms=32359 kind=PRECAP gtype=1 gid=120 pcand=0 prov=0 disp=0 dgexp=1 slideshow=1
+[LATE] mono_ms=32860 +501ms reg_set =0 (first)
+[LATE] mono_ms=32860 +501ms reg_act =0 (first)
+[LATE] mono_ms=32860 +501ms inh =0 (first)
+[LATE] mono_ms=32860 +501ms cp_st =0 (first)
+[LATE] mono_ms=32860 +501ms cp_ref =0 (first)
+[LATE] mono_ms=32860 +501ms cp_inf =1 (first)
+[T=015700ms] mono_ms=34240 cap=0x1 d37=1 d3C=13 d30=0000000000000001506a19040d000000 G=10110132 ctrl=(st=0,q=0,m=0,lim=500) ts=(en=0,cnt=0) inf=2 pool=(a=44,f=42,u=2,lim=24,ref=3) sess=(v=0,0,0 p=0,0,0) acct=(m04=10,m08=3,bud=0,c18=2) 1b3d=0 cp_state=stage4 s4=(preq=21,vdf=21/21,ovw=0,prn=13,tok=0) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8d0,end=f7a8d0)
+[PLAY_GATE] utc=00:00:34Z mono_ms=34248 system_mode=2 af_on_state=1 g3=0 g4=0 still_img_shoot=0 still_shoot=0 inh_start_play=0 key=0 reg_set=0 reg_act=0 blocking=yes
+[PLAY_ATTEMPT] utc=00:00:34Z mono_ms=34248 key=0 blocking=af_on_state reg_set=0 reg_act=0 pipe=(st=0,q=0,tok=0,ref=3,inf=2,ts=0) verdict=REFUSE
+[PLAY_BLOCK] mono_ms=34248 blocking=af_on_state(0x8d2e398=1) unreadable=0x00
+[PLAY_EXCL] mono_ms=34248 nonzero=0066:00000ec9,0076:00000efe,007f:00000f47,0144:000013ff,0226:000022e8,022a:000022f1,04bc:00003350,06f9:0000402e,06fa:00004032,06fd:0000403c,06fe:00004041,06ff:00004044,0706:0000405d,0707:0000405f,070e:00004070,0732:00004116,078b:000042a1,078c:000042a4,078d:000042a5,0795:000042ce,079d:000042f2,079e:000042f4,08f8:00004b5d,08f9:00004b61 unreadable=0x000000
+[T=015800ms] mono_ms=34386 cap=0x1 d37=1 d3C=13 d30=0000000000000001506a19040d000000 G=10110132 ctrl=(st=0,q=0,m=0,lim=500) ts=(en=0,cnt=0) inf=0 pool=(a=46,f=42,u=4,lim=24,ref=3) sess=(v=0,0,0 p=0,0,0) acct=(m04=10,m08=3,bud=0,c18=3) 1b3d=0 cp_state=stage4 s4=(preq=23,vdf=23/23,ovw=0,prn=13,tok=0) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8d0,end=f7a8d0)
+[PLAY_GATE] utc=00:00:34Z mono_ms=34394 system_mode=2 af_on_state=0 g3=0 g4=0 still_img_shoot=0 still_shoot=0 inh_start_play=0 key=0 reg_set=0 reg_act=0 blocking=no
+[PLAY_ATTEMPT] utc=00:00:34Z mono_ms=34394 key=0 blocking=none reg_set=0 reg_act=0 pipe=(st=0,q=0,tok=0,ref=3,inf=0,ts=0) verdict=ALLOW
+[PLAY_BLOCK] mono_ms=34394 blocking=none unreadable=0x00
+[PLAY_EXCL] mono_ms=34394 nonzero=0066:00000ec9,0076:00000efe,007f:00000f47,0144:000013ff,0226:000022e8,022a:000022f1,04bc:00003350,06f9:0000402e,06fa:00004032,06fd:0000403c,06fe:00004041,06ff:00004044,0706:0000405d,0707:0000405f,070e:00004070,0732:00004116,078b:000042a1,078c:000042a4,078d:000042a5,0795:000042ce,079d:000042f2,079e:000042f4,08f8:00004b5d,08f9:00004b61 unreadable=0x000000
+[T=015900ms] mono_ms=34533 cap=0x1 d37=1 d3C=13 d30=0000000000000001506a19040d000000 G=10110132 ctrl=(st=0,q=0,m=0,lim=500) ts=(en=0,cnt=0) inf=0 pool=(a=46,f=46,u=0,lim=24,ref=0) sess=(v=0,0,0 p=0,0,0) acct=(m04=10,m08=3,bud=0,c18=3) 1b3d=0 cp_state=stage4 s4=(preq=23,vdf=23/23,ovw=0,prn=13,tok=0) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8d0,end=f7a8d0)
+[LATE] mono_ms=34543 +2184ms cp_inf 1->0
+[T=016100ms] mono_ms=34757 cap=0x1 d37=1 d3C=13 d30=0000000000000001a4a428040d000000 G=10110132 ctrl=(st=0,q=0,m=0,lim=500) ts=(en=0,cnt=0) inf=2 pool=(a=48,f=46,u=2,lim=24,ref=3) sess=(v=0,0,0 p=0,0,0) acct=(m04=14,m08=3,bud=0,c18=2) 1b3d=0 cp_state=stage4 s4=(preq=23,vdf=23/23,ovw=0,prn=13,tok=0) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8d0,end=f7a8d0)
+[PLAY_GATE] utc=00:00:34Z mono_ms=34764 system_mode=2 af_on_state=1 g3=0 g4=0 still_img_shoot=0 still_shoot=0 inh_start_play=0 key=0 reg_set=0 reg_act=0 blocking=yes
+[PLAY_ATTEMPT] utc=00:00:34Z mono_ms=34764 key=0 blocking=af_on_state reg_set=0 reg_act=0 pipe=(st=0,q=0,tok=0,ref=3,inf=2,ts=0) verdict=REFUSE
+[PLAY_BLOCK] mono_ms=34764 blocking=af_on_state(0x8d2e398=1) unreadable=0x00
+[PLAY_EXCL] mono_ms=34764 nonzero=0066:00000ec9,0076:00000efe,007f:00000f47,0144:000013ff,0226:000022e8,022a:000022f1,04bc:00003350,06f9:0000402e,06fa:00004032,06fd:0000403c,06fe:00004041,06ff:00004044,0706:0000405d,0707:0000405f,070e:00004070,0732:00004116,078b:000042a1,078c:000042a4,078d:000042a5,0795:000042ce,079d:000042f2,079e:000042f4,08f8:00004b5d,08f9:00004b61 unreadable=0x000000
+[T=016200ms] mono_ms=34900 cap=0x1 d37=1 d3C=13 d30=0000000000000001a4a428040d000000 G=10110132 ctrl=(st=1,q=2,m=0,lim=500) ts=(en=0,cnt=0) inf=3 pool=(a=52,f=46,u=6,lim=24,ref=4) sess=(v=0,0,0 p=0,0,0) acct=(m04=14,m08=3,bud=0,c18=3) 1b3d=0 cp_state=stage4 s4=(preq=25,vdf=25/23,ovw=0,prn=13,tok=2) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8d0,end=f7a8d0)
+[WIN_BEGIN] utc=00:00:34Z mono_ms=34911 kind=PRECAP tok=2
+[T=016300ms] mono_ms=35020 cap=0x1 d37=1 d3C=13 d30=0000000000000001a4a428040d000000 G=10110132 ctrl=(st=1,q=3,m=0,lim=500) ts=(en=0,cnt=0) inf=5 pool=(a=54,f=46,u=8,lim=24,ref=6) sess=(v=0,0,0 p=0,0,0) acct=(m04=14,m08=3,bud=0,c18=5) 1b3d=0 cp_state=stage4 s4=(preq=26,vdf=26/23,ovw=0,prn=13,tok=3) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8d0,end=f7a8d0)
+[WIN] mono_ms=35029 +118ms reg_set =0 (first)
+[WIN] mono_ms=35029 +118ms reg_act =0 (first)
+[WIN] mono_ms=35029 +118ms inh =0 (first)
+[WIN] mono_ms=35029 +118ms mode =2 (first)
+[WIN] mono_ms=35029 +118ms af =1 (first)
+[WIN] mono_ms=35029 +118ms g3 =0 (first)
+[WIN] mono_ms=35029 +118ms g4 =0 (first)
+[WIN] mono_ms=35029 +118ms shoot_st =0 (first)
+[WIN] mono_ms=35029 +118ms shoot_st2 =0 (first)
+[WIN] mono_ms=35029 +118ms excl_78b =17057 (first)
+[WIN] mono_ms=35029 +118ms gtype =1 (first)
+[WIN] mono_ms=35029 +118ms gid =120 (first)
+[WIN] mono_ms=35029 +118ms cp_inf =5 (first)
+[WIN] mono_ms=35029 +118ms ctx_mode =0 (first)
+[WIN] mono_ms=35029 +118ms cp_plan =0 (first)
+[WIN] mono_ms=35029 +118ms cp_18 =5 (first)
+[WIN] mono_ms=35029 +118ms cp_1C =272151232 (first)
+[T=016400ms] mono_ms=35261 cap=0x1 d37=1 d3C=13 d30=0000000000000001a4a428040d000000 G=10110132 ctrl=(st=1,q=5,m=0,lim=500) ts=(en=0,cnt=0) inf=6 pool=(a=60,f=48,u=12,lim=24,ref=7) sess=(v=0,0,0 p=0,0,0) acct=(m04=14,m08=3,bud=0,c18=7) 1b3d=0 cp_state=stage4 s4=(preq=29,vdf=29/24,ovw=0,prn=14,tok=5) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8d0,end=f7a8d0)
+[WIN] mono_ms=35271 +360ms cp_inf 5->7
+[WIN] mono_ms=35271 +360ms cp_18 5->8
+[T=016500ms] mono_ms=35388 cap=0x1 d37=1 d3C=13 d30=0000000000000001a4a428040d000000 G=10110132 ctrl=(st=1,q=5,m=0,lim=500) ts=(en=0,cnt=0) inf=7 pool=(a=62,f=50,u=12,lim=24,ref=8) sess=(v=0,0,0 p=0,0,0) acct=(m04=14,m08=3,bud=0,c18=9) 1b3d=0 cp_state=stage4 s4=(preq=30,vdf=30/25,ovw=0,prn=15,tok=5) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8d0,end=f7a8d0)
+[WIN] mono_ms=35397 +486ms cp_18 8->9
+[T=016600ms] mono_ms=35509 cap=0x1 d37=1 d3C=13 d30=0000000000000001a4a428040d000000 G=10110132 ctrl=(st=1,q=5,m=0,lim=500) ts=(en=0,cnt=0) inf=7 pool=(a=66,f=52,u=14,lim=24,ref=8) sess=(v=0,0,0 p=0,0,0) acct=(m04=14,m08=3,bud=0,c18=10) 1b3d=0 cp_state=stage4 s4=(preq=31,vdf=31/26,ovw=0,prn=16,tok=5) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8d0,end=f7a8d0)
+[WIN] mono_ms=35518 +607ms cp_inf 7->6
+[WIN] mono_ms=35518 +607ms cp_18 9->10
+[T=016700ms] mono_ms=35635 cap=0x1 d37=1 d3C=13 d30=0000000000000001a4a428040d000000 G=10110132 ctrl=(st=1,q=5,m=0,lim=500) ts=(en=0,cnt=0) inf=7 pool=(a=68,f=56,u=12,lim=24,ref=8) sess=(v=0,0,0 p=0,0,0) acct=(m04=14,m08=3,bud=0,c18=12) 1b3d=0 cp_state=stage4 s4=(preq=33,vdf=33/28,ovw=0,prn=18,tok=5) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8d0,end=f7a8d0)
+[WIN] mono_ms=35645 +734ms cp_inf 6->7
+[WIN] mono_ms=35645 +734ms cp_18 10->12
+[T=016800ms] mono_ms=35774 cap=0x1 d37=1 d3C=13 d30=0000000000000001a4a428040d000000 G=10110132 ctrl=(st=1,q=5,m=0,lim=500) ts=(en=0,cnt=0) inf=7 pool=(a=70,f=58,u=12,lim=24,ref=8) sess=(v=0,0,0 p=0,0,0) acct=(m04=14,m08=3,bud=0,c18=13) 1b3d=0 cp_state=stage4 s4=(preq=34,vdf=34/29,ovw=0,prn=19,tok=5) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8d0,end=f7a8d0)
+[WIN] mono_ms=35804 +893ms cp_inf 7->6
+[WIN] mono_ms=35804 +893ms cp_18 12->13
+[T=016900ms] mono_ms=36005 cap=0x1 d37=1 d3C=13 d30=0000000000000001a4a428040d000000 G=10110132 ctrl=(st=1,q=5,m=0,lim=500) ts=(en=0,cnt=0) inf=7 pool=(a=76,f=64,u=12,lim=24,ref=8) sess=(v=0,0,0 p=0,0,0) acct=(m04=14,m08=3,bud=0,c18=16) 1b3d=0 cp_state=stage4 s4=(preq=37,vdf=37/32,ovw=0,prn=22,tok=5) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8d0,end=f7a8d0)
+[WIN] mono_ms=36054 +1143ms cp_18 13->16
+[T=017000ms] mono_ms=36196 cap=0x1 d37=1 d3C=13 d30=0000000000000001a4a428040d000000 G=10110132 ctrl=(st=1,q=5,m=0,lim=500) ts=(en=1,cnt=1) inf=7 pool=(a=80,f=68,u=12,lim=24,ref=8) sess=(v=1,0,0 p=72785652,0,0) acct=(m04=14,m08=3,bud=0,c18=18) 1b3d=0 cp_state=stage4 s4=(preq=39,vdf=39/34,ovw=0,prn=24,tok=5) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8d0,end=f7a8d0)
+[WIN] mono_ms=36228 +1317ms cp_18 16->18
+[T=017100ms] mono_ms=36346 cap=0x1 d37=1 d3C=13 d30=0000000000000001a4a428040d000000 G=10110132 ctrl=(st=2,q=0,m=0,lim=500) ts=(en=1,cnt=0) inf=7 pool=(a=84,f=70,u=14,lim=24,ref=2) sess=(v=0,0,0 p=0,0,0) acct=(m04=14,m08=3,bud=0,c18=19) 1b3d=0 cp_state=stage4 s4=(preq=41,vdf=41/41,ovw=0,prn=25,tok=0) pass=0 g73=0x00 rx=ERR ap=(ok=1,type=0,reg=3,ntf=-1,cur=f7a8d0,end=f7a8e8)
+[PLAY_GATE] utc=00:00:36Z mono_ms=36355 system_mode=2 af_on_state=1 g3=0 g4=0 still_img_shoot=1 still_shoot=1 inh_start_play=1 key=0 reg_set=1 reg_act=1 blocking=yes
+[PLAY_ATTEMPT] utc=00:00:36Z mono_ms=36355 key=0 blocking=af_on_state,still_img_shoot,still_shoot,inh_start_play reg_set=1 reg_act=1 pipe=(st=2,q=0,tok=0,ref=2,inf=7,ts=1) verdict=REFUSE
+[PLAY_BLOCK] mono_ms=36355 blocking=af_on_state(0x8d2e398=1),still_img_shoot(0x8d2d058=1),still_shoot(0x8d2d068=1),inh_start_play(0xe2ef818=1) unreadable=0x00
+[PLAY_EXCL] mono_ms=36355 nonzero=0066:00000ec9,0076:00000efe,007f:00000f47,0144:00001400,0226:000022e8,022a:000022f1,04bc:00003350,06f9:0000402e,06fa:00004032,06fd:0000403e,06fe:00004041,06ff:00004044,0706:0000405d,0707:0000405f,070e:00004070,0732:00004116,078b:000042a2,078c:000042a4,078d:000042a6,0795:000042ce,079d:000042f2,079e:000042f4,08f8:00004b5d,08f9:00004b61 unreadable=0x000000
+[WIN] mono_ms=36392 +1481ms reg_set 0->1
+[WIN] mono_ms=36392 +1481ms reg_act 0->1
+[WIN] mono_ms=36392 +1481ms inh 0->1
+[WIN] mono_ms=36392 +1481ms shoot_st 0->1
+[WIN] mono_ms=36392 +1481ms shoot_st2 0->1
+[WIN] mono_ms=36392 +1481ms excl_78b 17057->17058
+[WIN] mono_ms=36392 +1481ms cp_inf 6->8
+[WIN] mono_ms=36392 +1481ms cp_18 18->20
+[T=017200ms] mono_ms=36558 cap=0x1 d37=1 d3C=13 d30=0000000000000001a4a428040d000000 G=10110132 ctrl=(st=0,q=0,m=0,lim=500) ts=(en=0,cnt=0) inf=8 pool=(a=86,f=70,u=16,lim=24,ref=0) sess=(v=0,0,0 p=0,0,0) acct=(m04=14,m08=3,bud=0,c18=21) 1b3d=0 cp_state=stage4 s4=(preq=43,vdf=43/43,ovw=0,prn=25,tok=0) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8e8,end=f7a8e8)
+[PLAY_GATE] utc=00:00:36Z mono_ms=36566 system_mode=2 af_on_state=0 g3=0 g4=0 still_img_shoot=0 still_shoot=0 inh_start_play=0 key=0 reg_set=0 reg_act=0 blocking=no
+[PLAY_ATTEMPT] utc=00:00:36Z mono_ms=36566 key=0 blocking=none reg_set=0 reg_act=0 pipe=(st=0,q=0,tok=0,ref=0,inf=8,ts=0) verdict=ALLOW
+[PLAY_BLOCK] mono_ms=36566 blocking=none unreadable=0x00
+[PLAY_EXCL] mono_ms=36566 nonzero=0066:00000ec9,0076:00000efe,007f:00000f47,0144:000013ff,0226:000022e8,022a:000022f1,04bc:00003350,06f9:0000402e,06fa:00004032,06fd:0000403e,06fe:00004041,06ff:00004044,0706:0000405d,0707:0000405f,070e:00004070,0732:00004116,078b:000042a1,078c:000042a4,078d:000042a5,0795:000042ce,079d:000042f2,079e:000042f4,08f8:00004b5d,08f9:00004b61 unreadable=0x000000
+[WIN] mono_ms=36600 +1689ms reg_set 1->0
+[WIN] mono_ms=36600 +1689ms reg_act 1->0
+[WIN] mono_ms=36600 +1689ms inh 1->0
+[WIN] mono_ms=36600 +1689ms af 1->0
+[WIN] mono_ms=36600 +1689ms shoot_st 1->0
+[WIN] mono_ms=36600 +1689ms shoot_st2 1->0
+[WIN] mono_ms=36600 +1689ms excl_78b 17058->17057
+[WIN] mono_ms=36600 +1689ms cp_18 20->21
+[WIN] mono_ms=36600 +1689ms cp_1C 272151232->0
+[GROUP] utc=00:00:39Z mono_ms=39574 gtype=1 gid=121 pcand=2 prov=0 disp=0 dgexp=1 slideshow=1 gtype_name=CONTINUATION
+[WIN] mono_ms=39597 +4686ms gid 120->121
+[WIN_END] utc=00:00:45Z mono_ms=45642 kind=PRECAP dur=10731ms samples=60 changes=46
+[GROUP_SNAP] mono_ms=45642 kind=PRECAP gtype=1 gid=121 pcand=2 prov=0 disp=0 dgexp=1 slideshow=1
+[PLAY_GATE] utc=00:00:45Z mono_ms=45794 system_mode=4 af_on_state=0 g3=0 g4=0 still_img_shoot=0 still_shoot=0 inh_start_play=0 key=1 reg_set=0 reg_act=0 blocking=no
+[PLAY_ATTEMPT] utc=00:00:45Z mono_ms=45794 key=1 blocking=none reg_set=0 reg_act=0 pipe=(st=0,q=0,tok=0,ref=0,inf=8,ts=0) verdict=ALLOW
+[PLAY_BLOCK] mono_ms=45794 blocking=none unreadable=0x00
+[PLAY_EXCL] mono_ms=45794 nonzero=0066:00000ec9,0076:00000efe,007f:00000f47,0144:000013ff,0226:000022e8,022a:000022f1,04bc:00003350,06f9:0000402e,06fa:00004032,06fd:0000403c,06fe:00004041,06ff:00004044,0706:0000405d,0707:0000405f,070e:00004070,0732:00004116,078b:000042a1,078c:000042a4,078d:000042a5,0795:000042ce,079d:000042f2,079e:000042f4,08f8:00004b5d,08f9:00004b61 unreadable=0x000000
+[PLAY_GATE] utc=00:00:45Z mono_ms=45929 system_mode=4 af_on_state=0 g3=0 g4=0 still_img_shoot=0 still_shoot=0 inh_start_play=0 key=0 reg_set=0 reg_act=0 blocking=no
+[GROUP] utc=00:00:46Z mono_ms=46157 gtype=1 gid=121 pcand=0 prov=0 disp=0 dgexp=1 slideshow=1 gtype_name=CONTINUATION
+[LATE] mono_ms=46165 +523ms reg_set =0 (first)
+[LATE] mono_ms=46165 +523ms reg_act =0 (first)
+[LATE] mono_ms=46165 +523ms inh =0 (first)
+[LATE] mono_ms=46165 +523ms cp_st =0 (first)
+[LATE] mono_ms=46165 +523ms cp_ref =0 (first)
+[LATE] mono_ms=46165 +523ms cp_inf =8 (first)
+[GROUP] utc=00:00:46Z mono_ms=46849 gtype=1 gid=121 pcand=0 prov=0 disp=0 dgexp=0 slideshow=1 gtype_name=CONTINUATION
+[GROUP] utc=00:00:48Z mono_ms=48410 gtype=1 gid=121 pcand=0 prov=0 disp=0 dgexp=1 slideshow=1 gtype_name=CONTINUATION
+[PLAY_GATE] utc=00:00:49Z mono_ms=49042 system_mode=2 af_on_state=1 g3=0 g4=0 still_img_shoot=0 still_shoot=0 inh_start_play=0 key=0 reg_set=0 reg_act=0 blocking=yes
+[PLAY_ATTEMPT] utc=00:00:49Z mono_ms=49042 key=0 blocking=af_on_state reg_set=0 reg_act=0 pipe=(st=0,q=0,tok=0,ref=0,inf=8,ts=0) verdict=REFUSE
+[PLAY_BLOCK] mono_ms=49042 blocking=af_on_state(0x8d2e398=1) unreadable=0x00
+[PLAY_EXCL] mono_ms=49042 nonzero=0066:00000ec9,0076:00000efe,007f:00000f47,0144:000013ff,0226:000022e8,022a:000022f1,04bc:00003350,06f9:0000402e,06fa:00004032,06fd:0000403c,06fe:00004041,06ff:00004044,0706:0000405d,0707:0000405f,070e:00004070,0732:00004116,078b:000042a1,078c:000042a4,078d:000042a5,0795:000042ce,079d:000042f2,079e:000042f4,08f8:00004b5d,08f9:00004b61 unreadable=0x000000
+[PLAY_GATE] utc=00:00:49Z mono_ms=49193 system_mode=2 af_on_state=0 g3=0 g4=0 still_img_shoot=0 still_shoot=0 inh_start_play=0 key=0 reg_set=0 reg_act=0 blocking=no
+[PLAY_ATTEMPT] utc=00:00:49Z mono_ms=49193 key=0 blocking=none reg_set=0 reg_act=0 pipe=(st=0,q=0,tok=0,ref=0,inf=8,ts=0) verdict=ALLOW
+[PLAY_BLOCK] mono_ms=49193 blocking=none unreadable=0x00
+[PLAY_EXCL] mono_ms=49193 nonzero=0066:00000ec9,0076:00000efe,007f:00000f47,0144:000013ff,0226:000022e8,022a:000022f1,04bc:00003350,06f9:0000402e,06fa:00004032,06fd:0000403c,06fe:00004041,06ff:00004044,0706:0000405d,0707:0000405f,070e:00004070,0732:00004116,078b:000042a1,078c:000042a4,078d:000042a5,0795:000042ce,079d:000042f2,079e:000042f4,08f8:00004b5d,08f9:00004b61 unreadable=0x000000
+[T=027600ms] mono_ms=51533 cap=0x1 d37=1 d3C=13 d30=0000000000000001209128060d000000 G=10110132 ctrl=(st=0,q=0,m=0,lim=500) ts=(en=0,cnt=0) inf=2 pool=(a=88,f=70,u=18,lim=24,ref=3) sess=(v=0,0,0 p=0,0,0) acct=(m04=21,m08=3,bud=0,c18=2) 1b3d=0 cp_state=stage4 s4=(preq=43,vdf=43/43,ovw=0,prn=25,tok=0) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8e8,end=f7a8e8)
+[PLAY_GATE] utc=00:00:51Z mono_ms=51548 system_mode=2 af_on_state=1 g3=0 g4=0 still_img_shoot=0 still_shoot=0 inh_start_play=0 key=0 reg_set=0 reg_act=0 blocking=yes
+[PLAY_ATTEMPT] utc=00:00:51Z mono_ms=51548 key=0 blocking=af_on_state reg_set=0 reg_act=0 pipe=(st=0,q=0,tok=0,ref=3,inf=2,ts=0) verdict=REFUSE
+[PLAY_BLOCK] mono_ms=51548 blocking=af_on_state(0x8d2e398=1) unreadable=0x00
+[PLAY_EXCL] mono_ms=51548 nonzero=0066:00000ec9,0076:00000efe,007f:00000f47,0144:000013ff,0226:000022e8,022a:000022f1,04bc:00003350,06f9:0000402e,06fa:00004032,06fd:0000403c,06fe:00004041,06ff:00004044,0706:0000405d,0707:0000405f,070e:00004070,0732:00004116,078b:000042a1,078c:000042a4,078d:000042a5,0795:000042ce,079d:000042f2,079e:000042f4,08f8:00004b5d,08f9:00004b61 unreadable=0x000000
+[LATE] mono_ms=51583 +5941ms cp_st 0->1
+[LATE] mono_ms=51583 +5941ms cp_ref 0->3
+[LATE] mono_ms=51583 +5941ms cp_inf 8->2
+[T=027700ms] mono_ms=51715 cap=0x1 d37=1 d3C=13 d30=0000000000000001209128060d000000 G=10110132 ctrl=(st=1,q=2,m=0,lim=500) ts=(en=0,cnt=0) inf=4 pool=(a=92,f=70,u=22,lim=24,ref=5) sess=(v=0,0,0 p=0,0,0) acct=(m04=21,m08=3,bud=0,c18=4) 1b3d=0 cp_state=stage4 s4=(preq=45,vdf=45/43,ovw=0,prn=25,tok=2) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8e8,end=f7a8e8)
+[WIN_BEGIN] utc=00:00:51Z mono_ms=51726 kind=PRECAP tok=2
+[T=027800ms] mono_ms=51836 cap=0x1 d37=1 d3C=13 d30=0000000000000001209128060d000000 G=10110132 ctrl=(st=1,q=2,m=0,lim=500) ts=(en=0,cnt=0) inf=4 pool=(a=94,f=72,u=22,lim=24,ref=5) sess=(v=0,0,0 p=0,0,0) acct=(m04=21,m08=3,bud=0,c18=5) 1b3d=0 cp_state=stage4 s4=(preq=46,vdf=46/44,ovw=0,prn=26,tok=2) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8e8,end=f7a8e8)
+[WIN] mono_ms=51845 +119ms reg_set =0 (first)
+[WIN] mono_ms=51845 +119ms reg_act =0 (first)
+[WIN] mono_ms=51845 +119ms inh =0 (first)
+[WIN] mono_ms=51845 +119ms mode =2 (first)
+[WIN] mono_ms=51845 +119ms af =1 (first)
+[WIN] mono_ms=51845 +119ms g3 =0 (first)
+[WIN] mono_ms=51845 +119ms g4 =0 (first)
+[WIN] mono_ms=51845 +119ms shoot_st =0 (first)
+[WIN] mono_ms=51845 +119ms shoot_st2 =0 (first)
+[WIN] mono_ms=51845 +119ms excl_78b =17057 (first)
+[WIN] mono_ms=51845 +119ms gtype =1 (first)
+[WIN] mono_ms=51845 +119ms gid =121 (first)
+[WIN] mono_ms=51845 +119ms cp_inf =4 (first)
+[WIN] mono_ms=51845 +119ms ctx_mode =0 (first)
+[WIN] mono_ms=51845 +119ms cp_plan =0 (first)
+[WIN] mono_ms=51845 +119ms cp_18 =5 (first)
+[WIN] mono_ms=51845 +119ms cp_1C =272151232 (first)
+[T=027900ms] mono_ms=52064 cap=0x1 d37=1 d3C=13 d30=0000000000000001209128060d000000 G=10110132 ctrl=(st=1,q=2,m=0,lim=500) ts=(en=0,cnt=0) inf=4 pool=(a=100,f=78,u=22,lim=24,ref=5) sess=(v=0,0,0 p=0,0,0) acct=(m04=21,m08=3,bud=0,c18=8) 1b3d=0 cp_state=stage4 s4=(preq=49,vdf=49/47,ovw=0,prn=29,tok=2) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8e8,end=f7a8e8)
+[WIN] mono_ms=52074 +348ms cp_18 5->8
+[T=028000ms] mono_ms=52184 cap=0x1 d37=1 d3C=13 d30=0000000000000001209128060d000000 G=10110132 ctrl=(st=1,q=2,m=0,lim=500) ts=(en=0,cnt=0) inf=4 pool=(a=102,f=80,u=22,lim=24,ref=5) sess=(v=0,0,0 p=0,0,0) acct=(m04=21,m08=3,bud=0,c18=9) 1b3d=0 cp_state=stage4 s4=(preq=50,vdf=50/48,ovw=0,prn=30,tok=2) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8e8,end=f7a8e8)
+[WIN] mono_ms=52193 +467ms cp_18 8->9
+[T=028100ms] mono_ms=52304 cap=0x1 d37=1 d3C=13 d30=0000000000000001209128060d000000 G=10110132 ctrl=(st=1,q=2,m=0,lim=500) ts=(en=0,cnt=0) inf=3 pool=(a=106,f=84,u=22,lim=24,ref=4) sess=(v=0,0,0 p=0,0,0) acct=(m04=21,m08=3,bud=0,c18=10) 1b3d=0 cp_state=stage4 s4=(preq=52,vdf=52/50,ovw=0,prn=32,tok=2) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8e8,end=f7a8e8)
+[WIN] mono_ms=52313 +587ms cp_inf 4->3
+[WIN] mono_ms=52313 +587ms cp_18 9->10
+[T=028200ms] mono_ms=52432 cap=0x1 d37=1 d3C=13 d30=0000000000000001209128060d000000 G=10110132 ctrl=(st=1,q=2,m=0,lim=500) ts=(en=0,cnt=0) inf=4 pool=(a=108,f=86,u=22,lim=24,ref=5) sess=(v=0,0,0 p=0,0,0) acct=(m04=21,m08=3,bud=0,c18=12) 1b3d=0 cp_state=stage4 s4=(preq=53,vdf=53/51,ovw=0,prn=33,tok=2) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8e8,end=f7a8e8)
+[WIN] mono_ms=52440 +714ms cp_inf 3->4
+[WIN] mono_ms=52440 +714ms cp_18 10->12
+[T=028300ms] mono_ms=52585 cap=0x1 d37=1 d3C=13 d30=0000000000000001209128060d000000 G=10110132 ctrl=(st=1,q=2,m=0,lim=500) ts=(en=0,cnt=0) inf=3 pool=(a=112,f=90,u=22,lim=24,ref=4) sess=(v=0,0,0 p=0,0,0) acct=(m04=21,m08=3,bud=0,c18=13) 1b3d=0 cp_state=stage4 s4=(preq=55,vdf=55/53,ovw=0,prn=35,tok=2) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8e8,end=f7a8e8)
+[WIN] mono_ms=52616 +890ms cp_18 12->14
+[T=028400ms] mono_ms=52764 cap=0x1 d37=1 d3C=13 d30=0000000000000001209128060d000000 G=10110132 ctrl=(st=1,q=2,m=0,lim=500) ts=(en=0,cnt=0) inf=3 pool=(a=116,f=94,u=22,lim=24,ref=4) sess=(v=0,0,0 p=0,0,0) acct=(m04=21,m08=3,bud=0,c18=15) 1b3d=0 cp_state=stage4 s4=(preq=57,vdf=57/55,ovw=0,prn=37,tok=2) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8e8,end=f7a8e8)
+[WIN] mono_ms=52806 +1080ms cp_18 14->16
+[T=028500ms] mono_ms=52943 cap=0x1 d37=1 d3C=13 d30=0000000000000001209128060d000000 G=10110132 ctrl=(st=1,q=2,m=0,lim=500) ts=(en=0,cnt=0) inf=3 pool=(a=120,f=98,u=22,lim=24,ref=4) sess=(v=0,0,0 p=0,0,0) acct=(m04=21,m08=3,bud=0,c18=17) 1b3d=0 cp_state=stage4 s4=(preq=59,vdf=59/57,ovw=0,prn=39,tok=2) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8e8,end=f7a8e8)
+[WIN] mono_ms=52974 +1248ms cp_18 16->18
+[T=028600ms] mono_ms=53113 cap=0x1 d37=1 d3C=13 d30=0000000000000001209128060d000000 G=10110132 ctrl=(st=1,q=2,m=0,lim=500) ts=(en=0,cnt=0) inf=4 pool=(a=124,f=102,u=22,lim=24,ref=4) sess=(v=0,0,0 p=0,0,0) acct=(m04=21,m08=3,bud=0,c18=19) 1b3d=0 cp_state=stage4 s4=(preq=61,vdf=61/58,ovw=0,prn=40,tok=3) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8e8,end=f7a8e8)
+[WIN] mono_ms=53144 +1418ms cp_18 18->20
+[T=028700ms] mono_ms=53281 cap=0x1 d37=1 d3C=13 d30=0000000000000001209128060d000000 G=10110132 ctrl=(st=1,q=2,m=0,lim=500) ts=(en=0,cnt=0) inf=4 pool=(a=126,f=104,u=22,lim=24,ref=5) sess=(v=0,0,0 p=0,0,0) acct=(m04=21,m08=3,bud=0,c18=21) 1b3d=0 cp_state=stage4 s4=(preq=62,vdf=62/60,ovw=0,prn=42,tok=3) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8e8,end=f7a8e8)
+[WIN] mono_ms=53313 +1587ms cp_18 20->22
+[T=028800ms] mono_ms=53444 cap=0x1 d37=1 d3C=13 d30=0000000000000001209128060d000000 G=10110132 ctrl=(st=1,q=2,m=0,lim=500) ts=(en=1,cnt=0) inf=4 pool=(a=130,f=108,u=22,lim=24,ref=5) sess=(v=0,0,0 p=0,0,0) acct=(m04=21,m08=3,bud=0,c18=23) 1b3d=0 cp_state=stage4 s4=(preq=64,vdf=64/62,ovw=0,prn=44,tok=2) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a8e8,end=f7a8e8)
+[WIN] mono_ms=53453 +1727ms cp_18 22->23
+[T=028900ms] mono_ms=53565 cap=0x1 d37=1 d3C=13 d30=0000000000000001209128060d000000 G=10110132 ctrl=(st=0,q=0,m=0,lim=500) ts=(en=0,cnt=0) inf=4 pool=(a=132,f=108,u=24,lim=24,ref=3) sess=(v=0,0,0 p=0,0,0) acct=(m04=21,m08=3,bud=0,c18=24) 1b3d=0 cp_state=stage4 s4=(preq=66,vdf=66/66,ovw=0,prn=44,tok=0) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a900,end=f7a900)
+[PLAY_GATE] utc=00:00:53Z mono_ms=53575 system_mode=2 af_on_state=0 g3=0 g4=0 still_img_shoot=0 still_shoot=0 inh_start_play=0 key=0 reg_set=0 reg_act=0 blocking=no
+[PLAY_ATTEMPT] utc=00:00:53Z mono_ms=53575 key=0 blocking=none reg_set=0 reg_act=0 pipe=(st=0,q=0,tok=0,ref=3,inf=4,ts=0) verdict=ALLOW
+[PLAY_BLOCK] mono_ms=53575 blocking=none unreadable=0x00
+[PLAY_EXCL] mono_ms=53575 nonzero=0066:00000ec9,0076:00000efe,007f:00000f47,0144:000013ff,0226:000022e8,022a:000022f1,04bc:00003350,06f9:0000402e,06fa:00004032,06fd:0000403e,06fe:00004041,06ff:00004044,0706:0000405d,0707:0000405f,070e:00004070,0732:00004116,078b:000042a1,078c:000042a4,078d:000042a5,0795:000042ce,079d:000042f2,079e:000042f4,08f8:00004b5d,08f9:00004b61 unreadable=0x000000
+[WIN] mono_ms=53611 +1885ms af 1->0
+[WIN] mono_ms=53611 +1885ms cp_18 23->24
+[WIN] mono_ms=53611 +1885ms cp_1C 272151232->0
+[T=029000ms] mono_ms=53739 cap=0x1 d37=1 d3C=13 d30=0000000000000001209128060d000000 G=10110132 ctrl=(st=0,q=0,m=0,lim=500) ts=(en=0,cnt=0) inf=4 pool=(a=132,f=108,u=24,lim=24,ref=0) sess=(v=0,0,0 p=0,0,0) acct=(m04=21,m08=3,bud=0,c18=24) 1b3d=0 cp_state=stage4 s4=(preq=66,vdf=66/66,ovw=0,prn=44,tok=0) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a900,end=f7a900)
+[GROUP] utc=00:00:53Z mono_ms=53969 gtype=1 gid=122 pcand=2 prov=0 disp=0 dgexp=1 slideshow=1 gtype_name=CONTINUATION
+[WIN] mono_ms=54261 +2535ms gid 121->122
+[PLAY_GATE] utc=00:00:56Z mono_ms=56154 system_mode=4 af_on_state=0 g3=0 g4=0 still_img_shoot=0 still_shoot=0 inh_start_play=0 key=1 reg_set=0 reg_act=0 blocking=no
+[PLAY_ATTEMPT] utc=00:00:56Z mono_ms=56154 key=1 blocking=none reg_set=0 reg_act=0 pipe=(st=0,q=0,tok=0,ref=0,inf=4,ts=0) verdict=ALLOW
+[PLAY_BLOCK] mono_ms=56154 blocking=none unreadable=0x00
+[PLAY_EXCL] mono_ms=56154 nonzero=0066:00000ec9,0076:00000efe,007f:00000f47,0144:000013ff,0226:000022e8,022a:000022f1,04bc:00003350,06f9:0000402e,06fa:00004032,06fd:0000403c,06fe:00004041,06ff:00004044,0706:0000405d,0707:0000405f,070e:00004070,0732:00004116,078b:000042a1,078c:000042a4,078d:000042a5,0795:000042ce,079d:000042f2,079e:000042f4,08f8:00004b5d,08f9:00004b61 unreadable=0x000000
+[WIN] mono_ms=56194 +4468ms mode 2->4
+[PLAY_GATE] utc=00:00:56Z mono_ms=56304 system_mode=4 af_on_state=0 g3=0 g4=0 still_img_shoot=0 still_shoot=0 inh_start_play=0 key=0 reg_set=0 reg_act=0 blocking=no
+[GROUP] utc=00:00:56Z mono_ms=56633 gtype=1 gid=122 pcand=0 prov=0 disp=0 dgexp=1 slideshow=1 gtype_name=CONTINUATION
+[GROUP] utc=00:00:56Z mono_ms=56956 gtype=1 gid=122 pcand=0 prov=0 disp=0 dgexp=0 slideshow=1 gtype_name=CONTINUATION
+[GROUP] utc=00:00:57Z mono_ms=57496 gtype=1 gid=122 pcand=0 prov=0 disp=0 dgexp=1 slideshow=1 gtype_name=CONTINUATION
+[PLAY_GATE] utc=00:00:58Z mono_ms=58039 system_mode=2 af_on_state=1 g3=0 g4=0 still_img_shoot=0 still_shoot=0 inh_start_play=0 key=0 reg_set=0 reg_act=0 blocking=yes
+[PLAY_ATTEMPT] utc=00:00:58Z mono_ms=58039 key=0 blocking=af_on_state reg_set=0 reg_act=0 pipe=(st=0,q=0,tok=0,ref=0,inf=4,ts=0) verdict=REFUSE
+[PLAY_BLOCK] mono_ms=58039 blocking=af_on_state(0x8d2e398=1) unreadable=0x00
+[PLAY_EXCL] mono_ms=58039 nonzero=0066:00000ec9,0076:00000efe,007f:00000f47,0144:000013ff,0226:000022e8,022a:000022f1,04bc:00003350,06f9:0000402e,06fa:00004032,06fd:0000403c,06fe:00004041,06ff:00004044,0706:0000405d,0707:0000405f,070e:00004070,0732:00004116,078b:000042a1,078c:000042a4,078d:000042a5,0795:000042ce,079d:000042f2,079e:000042f4,08f8:00004b5d,08f9:00004b61 unreadable=0x000000
+[WIN] mono_ms=58078 +6352ms mode 4->2
+[WIN] mono_ms=58078 +6352ms af 0->1
+[PLAY_GATE] utc=00:00:58Z mono_ms=58307 system_mode=2 af_on_state=0 g3=0 g4=0 still_img_shoot=0 still_shoot=0 inh_start_play=0 key=0 reg_set=0 reg_act=0 blocking=no
+[PLAY_ATTEMPT] utc=00:00:58Z mono_ms=58307 key=0 blocking=none reg_set=0 reg_act=0 pipe=(st=0,q=0,tok=0,ref=0,inf=4,ts=0) verdict=ALLOW
+[PLAY_BLOCK] mono_ms=58307 blocking=none unreadable=0x00
+[PLAY_EXCL] mono_ms=58307 nonzero=0066:00000ec9,0076:00000efe,007f:00000f47,0144:000013ff,0226:000022e8,022a:000022f1,04bc:00003350,06f9:0000402e,06fa:00004032,06fd:0000403c,06fe:00004041,06ff:00004044,0706:0000405d,0707:0000405f,070e:00004070,0732:00004116,078b:000042a1,078c:000042a4,078d:000042a5,0795:000042ce,079d:000042f2,079e:000042f4,08f8:00004b5d,08f9:00004b61 unreadable=0x000000
+[WIN] mono_ms=58341 +6615ms af 1->0
+[PLAY_GATE] utc=00:00:58Z mono_ms=58663 system_mode=2 af_on_state=1 g3=0 g4=0 still_img_shoot=0 still_shoot=0 inh_start_play=0 key=0 reg_set=0 reg_act=0 blocking=yes
+[PLAY_ATTEMPT] utc=00:00:58Z mono_ms=58663 key=0 blocking=af_on_state reg_set=0 reg_act=0 pipe=(st=0,q=0,tok=0,ref=0,inf=4,ts=0) verdict=REFUSE
+[PLAY_BLOCK] mono_ms=58663 blocking=af_on_state(0x8d2e398=1) unreadable=0x00
+[PLAY_EXCL] mono_ms=58663 nonzero=0066:00000ec9,0076:00000efe,007f:00000f47,0144:000013ff,0226:000022e8,022a:000022f1,04bc:00003350,06f9:0000402e,06fa:00004032,06fd:0000403c,06fe:00004041,06ff:00004044,0706:0000405d,0707:0000405f,070e:00004070,0732:00004116,078b:000042a1,078c:000042a4,078d:000042a5,0795:000042ce,079d:000042f2,079e:000042f4,08f8:00004b5d,08f9:00004b61 unreadable=0x000000
+[WIN] mono_ms=58699 +6973ms af 0->1
+[WIN] mono_ms=58699 +6973ms cp_inf 4->2
+[WIN] mono_ms=58699 +6973ms cp_18 24->2
+[WIN] mono_ms=58699 +6973ms cp_1C 0->272151232
+[T=032900ms] mono_ms=58830 cap=0x1 d37=1 d3C=13 d30=0000000000000001ab6603070d000000 G=10110132 ctrl=(st=1,q=1,m=0,lim=500) ts=(en=0,cnt=0) inf=3 pool=(a=136,f=108,u=28,lim=24,ref=4) sess=(v=0,0,0 p=0,0,0) acct=(m04=28,m08=3,bud=0,c18=3) 1b3d=0 cp_state=stage4 s4=(preq=67,vdf=67/66,ovw=0,prn=44,tok=1) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a900,end=f7a900)
+[WIN] mono_ms=58839 +7113ms cp_inf 2->3
+[WIN] mono_ms=58839 +7113ms cp_18 2->3
+[T=033000ms] mono_ms=58958 cap=0x1 d37=1 d3C=13 d30=0000000000000001ab6603070d000000 G=10110132 ctrl=(st=1,q=2,m=0,lim=500) ts=(en=0,cnt=0) inf=4 pool=(a=140,f=110,u=30,lim=24,ref=4) sess=(v=0,0,0 p=0,0,0) acct=(m04=28,m08=3,bud=0,c18=5) 1b3d=0 cp_state=stage4 s4=(preq=69,vdf=69/67,ovw=0,prn=45,tok=2) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a900,end=f7a900)
+[WIN] mono_ms=58968 +7242ms cp_inf 3->4
+[WIN] mono_ms=58968 +7242ms cp_18 3->5
+[T=033100ms] mono_ms=59086 cap=0x1 d37=1 d3C=13 d30=0000000000000001ab6603070d000000 G=10110132 ctrl=(st=1,q=2,m=0,lim=500) ts=(en=0,cnt=0) inf=4 pool=(a=142,f=112,u=30,lim=24,ref=5) sess=(v=0,0,0 p=0,0,0) acct=(m04=28,m08=3,bud=0,c18=6) 1b3d=0 cp_state=stage4 s4=(preq=70,vdf=70/68,ovw=0,prn=46,tok=2) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a900,end=f7a900)
+[WIN] mono_ms=59096 +7370ms cp_18 5->6
+[T=033200ms] mono_ms=59207 cap=0x1 d37=1 d3C=13 d30=0000000000000001ab6603070d000000 G=10110132 ctrl=(st=1,q=2,m=0,lim=500) ts=(en=0,cnt=0) inf=3 pool=(a=146,f=116,u=30,lim=24,ref=4) sess=(v=0,0,0 p=0,0,0) acct=(m04=28,m08=3,bud=0,c18=7) 1b3d=0 cp_state=stage4 s4=(preq=72,vdf=72/70,ovw=0,prn=48,tok=2) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a900,end=f7a900)
+[WIN] mono_ms=59217 +7491ms cp_inf 4->3
+[WIN] mono_ms=59217 +7491ms cp_18 6->7
+[T=033300ms] mono_ms=59335 cap=0x1 d37=1 d3C=13 d30=0000000000000001ab6603070d000000 G=10110132 ctrl=(st=1,q=2,m=0,lim=500) ts=(en=0,cnt=0) inf=4 pool=(a=148,f=118,u=30,lim=24,ref=5) sess=(v=0,0,0 p=0,0,0) acct=(m04=28,m08=3,bud=0,c18=9) 1b3d=0 cp_state=stage4 s4=(preq=73,vdf=73/71,ovw=0,prn=49,tok=2) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a900,end=f7a900)
+[WIN] mono_ms=59345 +7619ms cp_inf 3->4
+[WIN] mono_ms=59345 +7619ms cp_18 7->9
+[T=033400ms] mono_ms=59462 cap=0x1 d37=1 d3C=13 d30=0000000000000001ab6603070d000000 G=10110132 ctrl=(st=1,q=2,m=0,lim=500) ts=(en=0,cnt=0) inf=4 pool=(a=152,f=120,u=32,lim=24,ref=5) sess=(v=0,0,0 p=0,0,0) acct=(m04=28,m08=3,bud=0,c18=10) 1b3d=0 cp_state=stage4 s4=(preq=74,vdf=74/72,ovw=0,prn=50,tok=3) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a900,end=f7a900)
+[WIN] mono_ms=59472 +7746ms cp_inf 4->3
+[WIN] mono_ms=59472 +7746ms cp_18 9->10
+[T=033500ms] mono_ms=59597 cap=0x1 d37=1 d3C=13 d30=0000000000000001ab6603070d000000 G=10110132 ctrl=(st=1,q=2,m=0,lim=500) ts=(en=0,cnt=0) inf=4 pool=(a=154,f=124,u=30,lim=24,ref=5) sess=(v=0,0,0 p=0,0,0) acct=(m04=28,m08=3,bud=0,c18=12) 1b3d=0 cp_state=stage4 s4=(preq=76,vdf=76/74,ovw=0,prn=52,tok=2) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a900,end=f7a900)
+[WIN] mono_ms=59606 +7880ms cp_inf 3->4
+[WIN] mono_ms=59606 +7880ms cp_18 10->12
+[T=033600ms] mono_ms=59734 cap=0x1 d37=1 d3C=13 d30=0000000000000001ab6603070d000000 G=10110132 ctrl=(st=1,q=2,m=0,lim=500) ts=(en=0,cnt=0) inf=4 pool=(a=156,f=126,u=30,lim=24,ref=5) sess=(v=0,0,0 p=0,0,0) acct=(m04=28,m08=3,bud=0,c18=13) 1b3d=0 cp_state=stage4 s4=(preq=77,vdf=77/75,ovw=0,prn=53,tok=2) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a900,end=f7a900)
+[WIN] mono_ms=59776 +8050ms cp_18 12->14
+[T=033700ms] mono_ms=59910 cap=0x1 d37=1 d3C=13 d30=0000000000000001ab6603070d000000 G=10110132 ctrl=(st=1,q=2,m=0,lim=500) ts=(en=1,cnt=0) inf=4 pool=(a=160,f=130,u=30,lim=24,ref=5) sess=(v=0,0,0 p=0,0,0) acct=(m04=28,m08=3,bud=0,c18=15) 1b3d=0 cp_state=stage4 s4=(preq=79,vdf=79/77,ovw=0,prn=55,tok=2) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a900,end=f7a900)
+[PLAY_GATE] utc=00:00:59Z mono_ms=59919 system_mode=2 af_on_state=1 g3=0 g4=0 still_img_shoot=1 still_shoot=0 inh_start_play=1 key=0 reg_set=0 reg_act=0 blocking=yes
+[PLAY_ATTEMPT] utc=00:00:59Z mono_ms=59919 key=0 blocking=af_on_state,still_img_shoot,inh_start_play reg_set=0 reg_act=0 pipe=(st=1,q=2,tok=2,ref=5,inf=4,ts=1) verdict=REFUSE
+[PLAY_BLOCK] mono_ms=59919 blocking=af_on_state(0x8d2e398=1),still_img_shoot(0x8d2d058=1),inh_start_play(0xe2ef818=1) unreadable=0x00
+[PLAY_EXCL] mono_ms=59919 nonzero=0066:00000ec9,0076:00000efe,007f:00000f47,0144:00001400,0226:000022e8,022a:000022f1,04bc:00003350,06f9:0000402e,06fa:00004032,06fd:0000403e,06fe:00004041,06ff:00004044,0706:0000405d,0707:0000405f,070e:00004070,0732:00004116,078b:000042a2,078c:000042a4,078d:000042a6,0795:000042ce,079d:000042f2,079e:000042f4,08f8:00004b5d,08f9:00004b61 unreadable=0x000000
+[WIN] mono_ms=59965 +8239ms reg_set 0->1
+[WIN] mono_ms=59965 +8239ms reg_act 0->1
+[WIN] mono_ms=59965 +8239ms inh 0->1
+[WIN] mono_ms=59965 +8239ms shoot_st 0->1
+[WIN] mono_ms=59965 +8239ms shoot_st2 0->1
+[WIN] mono_ms=59965 +8239ms excl_78b 17057->17058
+[WIN] mono_ms=59965 +8239ms cp_inf 4->5
+[WIN] mono_ms=59965 +8239ms cp_18 14->16
+[T=033800ms] mono_ms=60135 cap=0x1 d37=1 d3C=13 d30=0000000000000001ab6603070d000000 G=10110132 ctrl=(st=2,q=0,m=0,lim=500) ts=(en=0,cnt=0) inf=7 pool=(a=166,f=130,u=36,lim=24,ref=3) sess=(v=0,0,0 p=0,0,0) acct=(m04=28,m08=3,bud=0,c18=18) 1b3d=0 cp_state=stage4 s4=(preq=82,vdf=82/82,ovw=0,prn=55,tok=0) pass=0 g73=0x00 rx=ERR ap=(ok=1,type=0,reg=5,ntf=-1,cur=f7a900,end=f7a918)
+[PLAY_GATE] utc=00:01:00Z mono_ms=60289 system_mode=2 af_on_state=1 g3=0 g4=0 still_img_shoot=1 still_shoot=1 inh_start_play=1 key=0 reg_set=1 reg_act=1 blocking=yes
+[PLAY_ATTEMPT] utc=00:01:00Z mono_ms=60289 key=0 blocking=af_on_state,still_img_shoot,still_shoot,inh_start_play reg_set=1 reg_act=1 pipe=(st=2,q=0,tok=0,ref=3,inf=7,ts=0) verdict=REFUSE
+[PLAY_BLOCK] mono_ms=60289 blocking=none unreadable=0x00
+[PLAY_EXCL] mono_ms=60289 nonzero=0066:00000ec9,0076:00000efe,007f:00000f47,0144:000013ff,0226:000022e8,022a:000022f1,04bc:00003350,06f9:0000402e,06fa:00004032,06fd:0000403c,06fe:00004041,06ff:00004044,0706:0000405d,0707:0000405f,070e:00004070,0732:00004116,078b:000042a1,078c:000042a4,078d:000042a5,0795:000042ce,079d:000042f2,079e:000042f4,08f8:00004b5d,08f9:00004b61 unreadable=0x000000
+[GROUP] utc=00:01:01Z mono_ms=61035 gtype=1 gid=123 pcand=2 prov=0 disp=0 dgexp=1 slideshow=1 gtype_name=CONTINUATION
+[WIN] mono_ms=61056 +9330ms reg_set 1->0
+[WIN] mono_ms=61056 +9330ms reg_act 1->0
+[WIN] mono_ms=61056 +9330ms inh 1->0
+[WIN] mono_ms=61056 +9330ms af 1->0
+[WIN] mono_ms=61056 +9330ms shoot_st 1->0
+[WIN] mono_ms=61056 +9330ms shoot_st2 1->0
+[WIN] mono_ms=61056 +9330ms excl_78b 17058->17057
+[WIN] mono_ms=61056 +9330ms gid 122->123
+[WIN] mono_ms=61056 +9330ms cp_inf 5->6
+[WIN] mono_ms=61056 +9330ms cp_18 16->21
+[WIN] mono_ms=61056 +9330ms cp_1C 272151232->0
+[T=033900ms] mono_ms=61247 cap=0x1 d37=1 d3C=13 d30=0000000000000001ab6603070d000000 G=10110132 ctrl=(st=0,q=0,m=0,lim=500) ts=(en=0,cnt=0) inf=6 pool=(a=172,f=136,u=36,lim=24,ref=0) sess=(v=0,0,0 p=0,0,0) acct=(m04=28,m08=3,bud=0,c18=21) 1b3d=0 cp_state=stage4 s4=(preq=86,vdf=86/86,ovw=0,prn=56,tok=0) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a918,end=f7a918)
+[PLAY_GATE] utc=00:01:01Z mono_ms=61255 system_mode=2 af_on_state=0 g3=0 g4=0 still_img_shoot=0 still_shoot=0 inh_start_play=0 key=0 reg_set=0 reg_act=0 blocking=no
+[PLAY_ATTEMPT] utc=00:01:01Z mono_ms=61255 key=0 blocking=none reg_set=0 reg_act=0 pipe=(st=0,q=0,tok=0,ref=0,inf=6,ts=0) verdict=ALLOW
+[PLAY_BLOCK] mono_ms=61255 blocking=none unreadable=0x00
+[PLAY_EXCL] mono_ms=61255 nonzero=0066:00000ec9,0076:00000efe,007f:00000f47,0144:000013ff,0226:000022e8,022a:000022f1,04bc:00003350,06f9:0000402e,06fa:00004032,06fd:0000403c,06fe:00004041,06ff:00004044,0706:0000405d,0707:0000405f,070e:00004070,0732:00004116,078b:000042a1,078c:000042a4,078d:000042a5,0795:000042ce,079d:000042f2,079e:000042f4,08f8:00004b5d,08f9:00004b61 unreadable=0x000000
+[PLAY_GATE] utc=00:01:01Z mono_ms=61976 system_mode=4 af_on_state=0 g3=0 g4=0 still_img_shoot=0 still_shoot=0 inh_start_play=0 key=1 reg_set=0 reg_act=0 blocking=no
+[PLAY_ATTEMPT] utc=00:01:01Z mono_ms=61976 key=1 blocking=none reg_set=0 reg_act=0 pipe=(st=0,q=0,tok=0,ref=0,inf=6,ts=0) verdict=ALLOW
+[PLAY_BLOCK] mono_ms=61976 blocking=none unreadable=0x00
+[PLAY_EXCL] mono_ms=61976 nonzero=0066:00000ec9,0076:00000efe,007f:00000f47,0144:000013ff,0226:000022e8,022a:000022f1,04bc:00003350,06f9:0000402e,06fa:00004032,06fd:0000403c,06fe:00004041,06ff:00004044,0706:0000405d,0707:0000405f,070e:00004070,0732:00004116,078b:000042a1,078c:000042a4,078d:000042a5,0795:000042ce,079d:000042f2,079e:000042f4,08f8:00004b5d,08f9:00004b61 unreadable=0x000000
+[WIN] mono_ms=62014 +10288ms mode 2->4
+[PLAY_GATE] utc=00:01:02Z mono_ms=62125 system_mode=4 af_on_state=0 g3=0 g4=0 still_img_shoot=0 still_shoot=0 inh_start_play=0 key=0 reg_set=0 reg_act=0 blocking=no
+[GROUP] utc=00:01:02Z mono_ms=62454 gtype=1 gid=123 pcand=0 prov=0 disp=0 dgexp=1 slideshow=1 gtype_name=CONTINUATION
+[GROUP] utc=00:01:02Z mono_ms=62885 gtype=1 gid=123 pcand=0 prov=0 disp=0 dgexp=0 slideshow=1 gtype_name=CONTINUATION
+[GROUP] utc=00:01:03Z mono_ms=63523 gtype=1 gid=123 pcand=0 prov=0 disp=0 dgexp=1 slideshow=1 gtype_name=CONTINUATION
+[WIN_END] utc=00:01:08Z mono_ms=68048 kind=PRECAP dur=16322ms samples=124 changes=75
+[GROUP_SNAP] mono_ms=68048 kind=PRECAP gtype=1 gid=123 pcand=0 prov=0 disp=0 dgexp=1 slideshow=1
+[LATE] mono_ms=68579 +531ms reg_set =0 (first)
+[LATE] mono_ms=68579 +531ms reg_act =0 (first)
+[LATE] mono_ms=68579 +531ms inh =0 (first)
+[LATE] mono_ms=68579 +531ms cp_st =0 (first)
+[LATE] mono_ms=68579 +531ms cp_ref =0 (first)
+[LATE] mono_ms=68579 +531ms cp_inf =6 (first)
+[PLAY_GATE] utc=00:01:12Z mono_ms=72448 system_mode=2 af_on_state=1 g3=0 g4=0 still_img_shoot=0 still_shoot=0 inh_start_play=0 key=0 reg_set=0 reg_act=0 blocking=yes
+[PLAY_ATTEMPT] utc=00:01:12Z mono_ms=72448 key=0 blocking=af_on_state reg_set=0 reg_act=0 pipe=(st=0,q=0,tok=0,ref=0,inf=6,ts=0) verdict=REFUSE
+[PLAY_BLOCK] mono_ms=72448 blocking=af_on_state(0x8d2e398=1) unreadable=0x00
+[PLAY_EXCL] mono_ms=72448 nonzero=0066:00000ec9,0076:00000efe,007f:00000f47,0144:000013ff,0226:000022e8,022a:000022f1,04bc:00003350,06f9:0000402e,06fa:00004032,06fd:0000403c,06fe:00004041,06ff:00004044,0706:0000405d,0707:0000405f,070e:00004070,0732:00004116,078b:000042a1,078c:000042a4,078d:000042a5,0795:000042ce,079d:000042f2,079e:000042f4,08f8:00004b5d,08f9:00004b61 unreadable=0x000000
+[PLAY_GATE] utc=00:01:12Z mono_ms=72588 system_mode=2 af_on_state=0 g3=0 g4=0 still_img_shoot=0 still_shoot=0 inh_start_play=0 key=0 reg_set=0 reg_act=0 blocking=no
+[PLAY_ATTEMPT] utc=00:01:12Z mono_ms=72588 key=0 blocking=none reg_set=0 reg_act=0 pipe=(st=0,q=0,tok=0,ref=0,inf=6,ts=0) verdict=ALLOW
+[PLAY_BLOCK] mono_ms=72588 blocking=none unreadable=0x00
+[PLAY_EXCL] mono_ms=72588 nonzero=0066:00000ec9,0076:00000efe,007f:00000f47,0144:000013ff,0226:000022e8,022a:000022f1,04bc:00003350,06f9:0000402e,06fa:00004032,06fd:0000403c,06fe:00004041,06ff:00004044,0706:0000405d,0707:0000405f,070e:00004070,0732:00004116,078b:000042a1,078c:000042a4,078d:000042a5,0795:000042ce,079d:000042f2,079e:000042f4,08f8:00004b5d,08f9:00004b61 unreadable=0x000000
+[1970-01-01T00:01:21Z][WARN][#13] COLLECT_REFUSED: toggle ON refused by safety gate
+[T=055000ms] mono_ms=83770 cap=0x1 d37=1 d3C=13 d30=0000000000000001ab6603070d000000 G=00000000 ctrl=(st=0,q=0,m=0,lim=500) ts=(en=0,cnt=0) inf=6 pool=(a=172,f=136,u=36,lim=24,ref=0) sess=(v=0,0,0 p=0,0,0) acct=(m04=28,m08=3,bud=0,c18=21) 1b3d=0 cp_state=empty s4=(preq=0,vdf=0/0,ovw=0,prn=0,tok=0) pass=0 g73=0x00 rx=ERR ap=(ok=2,type=0,reg=0,ntf=0,cur=f7a918,end=f7a918)
+[COLLECT_DONE] status=OK samples=576 events=58 errs=0 peak_q=5 end_q=0 peak_ref=8 end_ref=0 end_inf=6 vdf=0/0 ovw=0 prune=0 end_tok=0 reg_rises=2 reg_falls=2 reg_now=0 gtype(NONE/CONT/TL/BR/INV)=0/576/0/0/0
+[GROUP_CMP] kind=NORMAL gtype=1 gid=123 pcand=0 prov=0 disp=0 dgexp=1 slideshow=1
+[GROUP_CMP] kind=PRECAP gtype=1 gid=123 pcand=0 prov=0 disp=0 dgexp=1 slideshow=1
+[VERDICT] prov NORMAL=0 PRECAP=0 -> provisional flag identical: NOT the scatter cause
+[VERDICT] dgexp NORMAL=1 PRECAP=1 -> group-expand state identical: NOT the cause
+[VERDICT] slideshow NORMAL=1 PRECAP=1 -> playback state identical: NOT the cause
+[VERDICT] 0x1007 gate bytes sampled: stock=1 legacy=0 unknown=0

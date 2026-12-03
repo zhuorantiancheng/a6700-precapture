@@ -1,0 +1,85 @@
+1970-01-01T00:00:07Z [1970-01-01T00:00:07Z][INFO][#1] INIT: pilot_ver=Pilot v0.2.0 abi=2 flags=0x0000003f hooks_blob=1196B
+1970-01-01T00:00:07Z [1970-01-01T00:00:07Z][WARN][#2] CFG_FALLBACK_DEFAULT: init/reset config.json -> 0.5s / S1 / Count(Safe 5f) / Safe(6); boot armed=OFF
+1970-01-01T00:00:07Z [1970-01-01T00:00:07Z][INFO][#3] UI_REGISTERED: 8 options registered with pilot_menu_ui.so
+1970-01-01T00:00:10Z [1970-01-01T00:00:10Z][INFO][#4] SELFTEST_START: appFw_base=0x7f4a5ec000 (boot armed=OFF, 0 writes)
+1970-01-01T00:00:10Z [1970-01-01T00:00:10Z][INFO][#5] SELFTEST_PASS: AP=10/10 CP=8/8 uipc_v4=1 caves=OK hooks=0x0 boot_G=00000000 (OFF) cp_state=empty
+1970-01-01T00:00:21Z [1970-01-01T00:00:21Z][INFO][#6] COLLECT_ON: session start (0 writes): mode=Count(Safe 5f) time=0.5s trig=Half-Press(S1) headroom=6 armed=0
+1970-01-01T00:00:23Z [1970-01-01T00:00:23Z][INFO][#7] SHUTTER_ON_ARM: still(0x04BD)=1 generic(0x04B2)=1
+1970-01-01T00:00:23Z [1970-01-01T00:00:23Z][INFO][#8] ARM_GATE: cap=0x0 1b3d=0
+1970-01-01T00:00:23Z [1970-01-01T00:00:23Z][INFO][#9] CP_CODE_CAVE_LOADED: 1196 B Stage-4 Thumb-2 hooks verified @ 0x00551200 (.text XN=0, <=256B chunks)
+1970-01-01T00:00:23Z [1970-01-01T00:00:23Z][INFO][#10] CP_HOOKS_ARMED: armed mask=0xf (newly=0xf headroom=6)
+1970-01-01T00:00:23Z [1970-01-01T00:00:23Z][INFO][#11] PRECAP_ARMED: hooks=0xf headroom=6 G_F0..3 00000000 -> 10110005 (readback OK)
+1970-01-01T00:00:23Z [1970-01-01T00:00:23Z][INFO][#12] FIX_SITES_ARMED: state tail zeroed (stock 0x1007 active)
+1970-01-01T00:00:06Z [1970-01-01T00:00:06Z][INFO][#1] INIT: pilot_ver=Pilot v0.2.0 abi=2 flags=0x0000003f hooks_blob=1196B
+1970-01-01T00:00:06Z [1970-01-01T00:00:06Z][INFO][#2] CFG_LOADED: loaded time=0.5s trig=Half-Press(S1) mode=Count(Safe 5f) headroom=Safe (6 slots) (boot armed=OFF)
+1970-01-01T00:00:06Z [1970-01-01T00:00:06Z][INFO][#3] UI_REGISTERED: 8 options registered with pilot_menu_ui.so
+1970-01-01T00:00:09Z [1970-01-01T00:00:09Z][INFO][#4] SELFTEST_START: appFw_base=0x7f72638000 (boot armed=OFF, 0 writes)
+1970-01-01T00:00:09Z [1970-01-01T00:00:09Z][INFO][#5] SELFTEST_PASS: AP=10/10 CP=8/8 uipc_v4=1 caves=OK hooks=0x0 boot_G=10110005 (OFF) cp_state=empty
+1970-01-01T00:00:12Z [1970-01-01T00:00:12Z][INFO][#6] COLLECT_ON: session start (0 writes): mode=Count(Safe 5f) time=0.5s trig=Half-Press(S1) headroom=6 armed=0
+1970-01-01T00:00:14Z [1970-01-01T00:00:14Z][INFO][#7] SHUTTER_ON_ARM: still(0x04BD)=1 generic(0x04B2)=1
+1970-01-01T00:00:14Z [1970-01-01T00:00:14Z][INFO][#8] ARM_GATE: cap=0x0 1b3d=0
+1970-01-01T00:00:14Z [1970-01-01T00:00:14Z][INFO][#9] CP_CODE_CAVE_LOADED: 1196 B Stage-4 Thumb-2 hooks verified @ 0x00551200 (.text XN=0, <=256B chunks)
+1970-01-01T00:00:14Z [1970-01-01T00:00:14Z][INFO][#10] CP_HOOKS_ARMED: armed mask=0xf (newly=0xf headroom=6)
+1970-01-01T00:00:14Z [1970-01-01T00:00:14Z][INFO][#11] PRECAP_ARMED: hooks=0xf headroom=6 G_F0..3 10110005 -> 10110005 (readback OK)
+1970-01-01T00:00:14Z [1970-01-01T00:00:14Z][INFO][#12] FIX_SITES_ARMED: state tail zeroed (stock 0x1007 active)
+1970-01-01T00:00:25Z [1970-01-01T00:00:25Z][INFO][#13] OPT_MODE: PreCap Mode -> Time (ms)
+1970-01-01T00:00:25Z [1970-01-01T00:00:25Z][INFO][#14] SHUTTER_ON_ARM: still(0x04BD)=1 generic(0x04B2)=1
+1970-01-01T00:00:25Z [1970-01-01T00:00:25Z][INFO][#15] ARM_GATE: cap=0x1 1b3d=0
+1970-01-01T00:00:25Z [1970-01-01T00:00:25Z][INFO][#16] CP_HOOKS_REUSED: hooks already installed; state header refreshed, cave left as is
+1970-01-01T00:00:25Z [1970-01-01T00:00:25Z][INFO][#17] PRECAP_ARMED: hooks=0xf headroom=6 G_F0..3 10110005 -> 10110132 (readback OK)
+1970-01-01T00:00:25Z [1970-01-01T00:00:25Z][INFO][#18] FIX_SITES_ARMED: state tail zeroed (stock 0x1007 active)
+1970-01-01T00:00:37Z [1970-01-01T00:00:37Z][INFO][#19] OPT_HEADROOM: RAW Headroom -> Safe (6 slots)
+1970-01-01T00:00:37Z [1970-01-01T00:00:37Z][INFO][#20] SHUTTER_ON_ARM: still(0x04BD)=1 generic(0x04B2)=1
+1970-01-01T00:00:37Z [1970-01-01T00:00:37Z][INFO][#21] ARM_GATE: cap=0x1 1b3d=0
+1970-01-01T00:00:37Z [1970-01-01T00:00:37Z][INFO][#22] CP_HOOKS_REUSED: hooks already installed; state header refreshed, cave left as is
+1970-01-01T00:00:37Z [1970-01-01T00:00:37Z][INFO][#23] PRECAP_ARMED: hooks=0xf headroom=6 G_F0..3 10110132 -> 10110132 (readback OK)
+1970-01-01T00:00:37Z [1970-01-01T00:00:37Z][INFO][#24] FIX_SITES_ARMED: state tail zeroed (stock 0x1007 active)
+1970-01-01T00:00:06Z [1970-01-01T00:00:06Z][INFO][#1] INIT: pilot_ver=Pilot v0.2.0 abi=2 flags=0x0000003f hooks_blob=1196B
+1970-01-01T00:00:06Z [1970-01-01T00:00:06Z][INFO][#2] CFG_LOADED: loaded time=0.5s trig=Half-Press(S1) mode=Time (ms) headroom=Safe (6 slots) (boot armed=OFF)
+1970-01-01T00:00:06Z [1970-01-01T00:00:06Z][INFO][#3] UI_REGISTERED: 8 options registered with pilot_menu_ui.so
+1970-01-01T00:00:09Z [1970-01-01T00:00:09Z][INFO][#4] SELFTEST_START: appFw_base=0x7f44ea8000 (boot armed=OFF, 0 writes)
+1970-01-01T00:00:09Z [1970-01-01T00:00:09Z][INFO][#5] SELFTEST_PASS: AP=10/10 CP=8/8 uipc_v4=1 caves=OK hooks=0x0 boot_G=10110005 (OFF) cp_state=empty
+1970-01-01T00:00:06Z [1970-01-01T00:00:06Z][INFO][#1] INIT: pilot_ver=Pilot v0.2.0 abi=2 flags=0x0000003f hooks_blob=1196B
+1970-01-01T00:00:06Z [1970-01-01T00:00:06Z][INFO][#2] CFG_LOADED: loaded time=0.5s trig=Half-Press(S1) mode=Time (ms) headroom=Safe (6 slots) (boot armed=OFF)
+1970-01-01T00:00:06Z [1970-01-01T00:00:06Z][INFO][#3] UI_REGISTERED: 8 options registered with pilot_menu_ui.so
+1970-01-01T00:00:09Z [1970-01-01T00:00:09Z][INFO][#4] SELFTEST_START: appFw_base=0x7f3e7a0000 (boot armed=OFF, 0 writes)
+1970-01-01T00:00:09Z [1970-01-01T00:00:09Z][INFO][#5] SELFTEST_PASS: AP=10/10 CP=8/8 uipc_v4=1 caves=OK hooks=0x0 boot_G=10110005 (OFF) cp_state=empty
+1970-01-01T00:00:12Z [1970-01-01T00:00:12Z][INFO][#6] SHUTTER_ON_ARM: still(0x04BD)=1 generic(0x04B2)=1
+1970-01-01T00:00:12Z [1970-01-01T00:00:12Z][INFO][#7] ARM_GATE: cap=0x0 1b3d=0
+1970-01-01T00:00:12Z [1970-01-01T00:00:12Z][INFO][#8] CP_CODE_CAVE_LOADED: 1196 B Stage-4 Thumb-2 hooks verified @ 0x00551200 (.text XN=0, <=256B chunks)
+1970-01-01T00:00:12Z [1970-01-01T00:00:12Z][INFO][#9] CP_HOOKS_ARMED: armed mask=0xf (newly=0xf headroom=6)
+1970-01-01T00:00:12Z [1970-01-01T00:00:12Z][INFO][#10] PRECAP_ARMED: hooks=0xf headroom=6 G_F0..3 10110005 -> 10110132 (readback OK)
+1970-01-01T00:00:12Z [1970-01-01T00:00:12Z][INFO][#11] FIX_SITES_ARMED: state tail zeroed (stock 0x1007 active)
+1970-01-01T00:00:13Z [1970-01-01T00:00:13Z][INFO][#12] PRECAP_DISARMED: G_F0..3 10110132 -> 00000000 (hooks kept for safe drain)
+1970-01-01T00:00:13Z [1970-01-01T00:00:13Z][INFO][#13] FIX_PUBLISH_PENDING: session closed; publishing the owed count before the hooks are restored
+1970-01-01T00:00:13Z [1970-01-01T00:00:13Z][INFO][#14] LAMP_FILTER_STATS: lamp_filtered_cnt=0
+1970-01-01T00:00:13Z [1970-01-01T00:00:13Z][INFO][#15] CP_1007_GATE_RESTORED: gate already stock
+1970-01-01T00:00:13Z [1970-01-01T00:00:13Z][INFO][#16] CP_UNHOOK_OK: all 4 hooks restored to stock, code & state caves zeroed
+1970-01-01T00:00:13Z [1970-01-01T00:00:13Z][INFO][#17] PRECAP_UNHOOK_ON_OFF: pipeline idle after disarm: CP restored to stock (cp_inf=0)
+1970-01-01T00:00:08Z [1970-01-01T00:00:08Z][INFO][#1] INIT: pilot_ver=Pilot v0.2.0 abi=2 flags=0x0000003f hooks_blob=1196B
+1970-01-01T00:00:08Z [1970-01-01T00:00:08Z][INFO][#2] CFG_LOADED: loaded time=0.5s trig=Half-Press(S1) mode=Time (ms) headroom=Safe (6 slots) (boot armed=OFF)
+1970-01-01T00:00:08Z [1970-01-01T00:00:08Z][INFO][#3] UI_REGISTERED: 8 options registered with pilot_menu_ui.so
+1970-01-01T00:00:10Z [1970-01-01T00:00:10Z][INFO][#4] SELFTEST_START: appFw_base=0x7f50975000 (boot armed=OFF, 0 writes)
+1970-01-01T00:00:10Z [1970-01-01T00:00:10Z][INFO][#5] SELFTEST_PASS: AP=10/10 CP=8/8 uipc_v4=1 caves=OK hooks=0x0 boot_G=00000000 (OFF) cp_state=empty
+1970-01-01T00:00:16Z [1970-01-01T00:00:16Z][INFO][#6] COLLECT_ON: session start (0 writes): mode=Time (ms) time=0.5s trig=Half-Press(S1) headroom=6 armed=0
+1970-01-01T00:00:22Z [1970-01-01T00:00:22Z][INFO][#7] SHUTTER_ON_ARM: still(0x04BD)=1 generic(0x04B2)=1
+1970-01-01T00:00:22Z [1970-01-01T00:00:22Z][INFO][#8] ARM_GATE: cap=0x0 1b3d=0
+1970-01-01T00:00:22Z [1970-01-01T00:00:22Z][INFO][#9] CP_CODE_CAVE_LOADED: 1196 B Stage-4 Thumb-2 hooks verified @ 0x00551200 (.text XN=0, <=256B chunks)
+1970-01-01T00:00:22Z [1970-01-01T00:00:22Z][INFO][#10] CP_HOOKS_ARMED: armed mask=0xf (newly=0xf headroom=6)
+1970-01-01T00:00:22Z [1970-01-01T00:00:22Z][INFO][#11] PRECAP_ARMED: hooks=0xf headroom=6 G_F0..3 00000000 -> 10110132 (readback OK)
+1970-01-01T00:00:22Z [1970-01-01T00:00:22Z][INFO][#12] FIX_SITES_ARMED: state tail zeroed (stock 0x1007 active)
+1970-01-01T00:01:21Z [1970-01-01T00:01:21Z][WARN][#13] COLLECT_REFUSED: toggle ON refused by safety gate
+1970-01-01T00:01:23Z [1970-01-01T00:01:23Z][INFO][#14] PRECAP_DISARMED: G_F0..3 10110132 -> 00000000 (hooks kept for safe drain)
+1970-01-01T00:01:23Z [1970-01-01T00:01:23Z][INFO][#15] FIX_PUBLISH_PENDING: session closed; publishing the owed count before the hooks are restored
+1970-01-01T00:01:23Z [1970-01-01T00:01:23Z][INFO][#16] LAMP_FILTER_STATS: lamp_filtered_cnt=86
+1970-01-01T00:01:23Z [1970-01-01T00:01:23Z][INFO][#17] CP_1007_GATE_RESTORED: gate already stock
+1970-01-01T00:01:23Z [1970-01-01T00:01:23Z][INFO][#18] CP_UNHOOK_OK: all 4 hooks restored to stock, code & state caves zeroed
+1970-01-01T00:01:23Z [1970-01-01T00:01:23Z][INFO][#19] PRECAP_UNHOOK_ON_OFF: pipeline idle after disarm: CP restored to stock (cp_inf=1)
+1970-01-01T00:01:26Z [1970-01-01T00:01:26Z][INFO][#20] COLLECT_OFF: stop requested (worker flushes summary)
+1970-01-01T00:01:26Z [1970-01-01T00:01:26Z][INFO][#21] GROUP_CMP: [GROUP_CMP] kind=NORMAL gtype=1 gid=123 pcand=0 prov=0 disp=0 dgexp=1 slideshow=1
+1970-01-01T00:01:26Z [1970-01-01T00:01:26Z][INFO][#22] GROUP_CMP: [GROUP_CMP] kind=PRECAP gtype=1 gid=123 pcand=0 prov=0 disp=0 dgexp=1 slideshow=1
+1970-01-01T00:01:26Z [1970-01-01T00:01:26Z][INFO][#23] VERDICT: [VERDICT] prov NORMAL=0 PRECAP=0 -> provisional flag identical: NOT the scatter cause
+1970-01-01T00:01:26Z [1970-01-01T00:01:26Z][INFO][#24] VERDICT: [VERDICT] dgexp NORMAL=1 PRECAP=1 -> group-expand state identical: NOT the cause
+1970-01-01T00:01:26Z [1970-01-01T00:01:26Z][INFO][#25] VERDICT: [VERDICT] slideshow NORMAL=1 PRECAP=1 -> playback state identical: NOT the cause
+1970-01-01T00:01:26Z [1970-01-01T00:01:26Z][INFO][#26] VERDICT: [VERDICT] 0x1007 gate bytes sampled: stock=1 legacy=0 unknown=0
+1970-01-01T00:01:26Z [1970-01-01T00:01:26Z][INFO][#27] COLLECT_DONE: [COLLECT_DONE] status=OK samples=576 events=58 errs=0 peak_q=5 end_q=0 peak_ref=8 end_ref=0 end_inf=6 vdf=0/0 ovw=0 prune=0 end_tok=0 reg_rises=2 reg_falls=2 reg_now=0 gtype(NONE/CONT/TL/BR/INV)=0/576/0/0/0
