@@ -59,7 +59,7 @@
 
 ### 2.3 新增 `RAW 缓存预留 / RAW Headroom` 4 档设计与 `config.json` 兼容
 
-底层汇编 [`cp_hooks_a6700.S`](../../stage4-cp-hooks/cp_hooks_a6700.S#L485) 原生计算 `headroom_u = weight * max(OFF_RAW_HEADROOM, 2)`，因此 `2` 张安全下限可直接沿用原 `1,208 B` CP 钩子、无需修改汇编；控制器通过菜单/配置索引双向映射保持 `config.json` 向后兼容：
+底层汇编 [`cp_hooks_a6700.S`](https://github.com/zhuorantiancheng/a6700-precapture/blob/v5.8.2/stage4-cp-hooks/cp_hooks_a6700.S#L485) 原生计算 `headroom_u = weight * max(OFF_RAW_HEADROOM, 2)`，因此 `2` 张安全下限可直接沿用原 `1,208 B` CP 钩子、无需修改汇编；控制器通过菜单/配置索引双向映射保持 `config.json` 向后兼容：
 
 | 菜单排序 (`0x2A7`) | 菜单文案（中 / 英） | `config.json` `headroom_idx` | CP `OFF_RAW_HEADROOM` (`+0x08`) | 压缩 RAW 可用预拍估算 & 适用提示 |
 |---|---|---|---|---|
@@ -143,9 +143,9 @@
 
 ### 6.1 SD 卡即用安装包（ZIP）
 
-- **最新预发行版 [`a6700-precap-v5.8.2-menu-i18n-guide.zip`](https://github.com/zhuorantiancheng/a6700-precapture/releases/tag/v5.8.2)**：**`92,561 B`**
+- **当时的预发行版 [`a6700-precap-v5.8.2-menu-i18n-guide.zip`](https://github.com/zhuorantiancheng/a6700-precapture/releases/tag/v5.8.2)**：**`92,561 B`**
   - SHA-256：`9a4168714dbe2126c4f296d53a22cbaa8784ff72aa8dc02eec2f57a6138dfb21`
-  - 解压后直接对应 SD 卡根目录 `pilot/`，与仓库目录 [`sd-stage4-package/pilot/`](../../sd-stage4-package/pilot/) 字节完全一致。
+  - 解压后直接对应 SD 卡根目录 `pilot/`，与仓库目录 [`sd-stage4-package/pilot/`](https://github.com/zhuorantiancheng/a6700-precapture/tree/v5.8.2/sd-stage4-package/pilot/) 字节完全一致。
 - *(版本演进注)*：本版本由 `v5.8.0`（精简双语菜单与 `[?]` 指南）→ `v5.8.1`（预拍范围秒数在前/张数在后 + 保留调试采集）→ `v5.8.2`（`RAW 缓存预留` 回归主菜单并新增激进 2 张档）演进而来，对应二进制请以 Release `v5.8.2` 为准。
 
 ### 6.2 `v5.8.2` `pilot/` 文件明细
@@ -170,7 +170,7 @@
   - [`pilot_menu_ui.c`](../../menu-ui/pilot_menu_ui.c)（`0x05EA` 语言槽解码与自动同步、`0x221`/`0x222` 原厂 `[?]` 指南弹窗 Hook、`菜单语言` 配置项）
   - [`build.sh`](../../menu-ui/build.sh)（自动导出符号与 `GLIBC_2.17` 校验）
 - 预拍控制器、单测与冒烟脚本（`stage4-precapture/`）：
-  - [`pilot_precapture_ctrl.c`](../../stage4-precapture/pilot_precapture_ctrl.c)（`v5.8.2-menu-i18n-guide` 5+1 一屏 6 行双语菜单：`RAW Headroom` 重回主菜单并新增第 4 档 `激进 (2 张)`/`Max (2 Slots)`、`headroom_menu_idx_from_cfg` / `headroom_cfg_idx_from_menu` 双向解耦映射、释放 `on_headroom_change` 真机回调并接入双语 Toast 与全量项/档位指南）
-  - [`test_host_s4.c`](../../stage4-precapture/test_host_s4.c)（更新 T10 校验 2 槽写池与 `headroom_idx=3`、T23 校验 `v5.8.2`、T35 校验 5 项注册与全 4 档 headroom 映射、T36–T37 覆盖全量 EN/ZH 文案、指南、Toast 与 ASCII 日志）
-  - [`run_qemu_smoke.sh`](../../stage4-precapture/run_qemu_smoke.sh)（更新 `UI_REGISTERED: 5 options` 冒烟校验）
-  - [`build.sh`](../../stage4-precapture/build.sh)（联合构建双 `.so` 并同步输出至 `sd-stage4-package/pilot/`）
+  - [`pilot_precapture_ctrl.c`](https://github.com/zhuorantiancheng/a6700-precapture/blob/v5.8.2/stage4-precapture/pilot_precapture_ctrl.c)（`v5.8.2-menu-i18n-guide` 5+1 一屏 6 行双语菜单：`RAW Headroom` 重回主菜单并新增第 4 档 `激进 (2 张)`/`Max (2 Slots)`、`headroom_menu_idx_from_cfg` / `headroom_cfg_idx_from_menu` 双向解耦映射、释放 `on_headroom_change` 真机回调并接入双语 Toast 与全量项/档位指南）
+  - [`test_host_s4.c`](https://github.com/zhuorantiancheng/a6700-precapture/blob/v5.8.2/stage4-precapture/test_host_s4.c)（更新 T10 校验 2 槽写池与 `headroom_idx=3`、T23 校验 `v5.8.2`、T35 校验 5 项注册与全 4 档 headroom 映射、T36–T37 覆盖全量 EN/ZH 文案、指南、Toast 与 ASCII 日志）
+  - [`run_qemu_smoke.sh`](https://github.com/zhuorantiancheng/a6700-precapture/blob/v5.8.2/stage4-precapture/run_qemu_smoke.sh)（更新 `UI_REGISTERED: 5 options` 冒烟校验）
+  - [`build.sh`](https://github.com/zhuorantiancheng/a6700-precapture/blob/v5.8.2/stage4-precapture/build.sh)（联合构建双 `.so` 并同步输出至 `sd-stage4-package/pilot/`）

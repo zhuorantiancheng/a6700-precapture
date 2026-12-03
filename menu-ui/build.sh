@@ -5,15 +5,15 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 PKG_DIR=$(cd "$SCRIPT_DIR/.." && pwd)
 SYSROOT_LIB=${PILOT_A6700_LIB_DIR:-"$HOME/a6700-qemu/runtime/analysis/menu-root/lib"}
 CC=${AARCH64_CC:-aarch64-linux-gnu-gcc}
-OUT_SO=${1:-"$PKG_DIR/sd-stage4-package/pilot/pilot_menu_ui.so"}
+OUT_SO=${1:-"$PKG_DIR/sd-package/pilot/pilot_menu_ui.so"}
 
 if [ ! -f "$SYSROOT_LIB/libc.so.6" ] || [ ! -f "$SYSROOT_LIB/libpthread.so.0" ]; then
     echo "ERROR: A6700 glibc 2.25 target libraries not found in $SYSROOT_LIB" >&2
     exit 1
 fi
 
-TMP=$(mktemp -d /tmp/a6700-menu-ui.XXXXXX)
-trap 'rm -rf "$TMP"' EXIT
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/a6700-menu-ui.XXXXXX")
+trap 'rm -f "$TMP/pilot_menu_ui.o"; rmdir "$TMP"' EXIT
 
 echo "=== Building AArch64 pilot_menu_ui.so (A6700 glibc 2.25) ==="
 mkdir -p "$(dirname "$OUT_SO")"

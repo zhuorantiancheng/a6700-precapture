@@ -2,7 +2,7 @@
 
 > **测试日期**：2026-12-02  
 > **适用机型与固件**：SONY ILCE-6700（`α6700`）Ver.2.00  
-> **被测包版本**：`stage4-precap-v5.7.3-safecave-heal`（历史实测版本 v5.7.3，现行交付见 `sd-stage4-package/pilot/` v5.8.2）  
+> **被测包版本**：`stage4-precap-v5.7.3-safecave-heal`（历史实测版本 v5.7.3）\
 > **实机日志原件**：[`stage4_log.txt`](./stage4_log.txt)（`3,106 B`，28 行）· [`precap_trace.txt`](./precap_trace.txt)（`52,956 B`，385 行）· [`module.log`](./module.log)（`10,712 B`，85 行，末尾第 59–85 行为本轮完整记录）· [`SHA256SUMS.txt`](./SHA256SUMS.txt)
 
 ---

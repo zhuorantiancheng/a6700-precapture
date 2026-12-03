@@ -1,25 +1,20 @@
-# 第三方许可、上游依赖与署名说明 / Third-Party Notices, Upstream Dependencies & Attribution
+# 上游许可与署名 / Upstream licenses and attribution
 
-## 1. 对 Pilot 上游的运行期与源码依赖 / Upstream Dependencies on Himpq/Pilot
+## Himpq/Pilot
 
-- **运行期框架依赖（[Himpq/Pilot](https://github.com/Himpq/Pilot)，`MIT License`）**
-  - **AP 底座（Pilot `v0.2.x` / 推荐 `v0.2.1+`，`PILOT_ABI_VERSION = 2u`）**：需预装 `/usr/lib/pilot.so` 与 `patch.a6700.json` 对应开机钩子；控制器使用其 `PILOT_FEATURE_LOG`、`PILOT_FEATURE_TIME_UTC`、`PILOT_FEATURE_APPFW_MEMORY`（仅只读 `memory_read`，绝不调用 `memory_patch`）、`PILOT_FEATURE_MODULE_DIR`、`PILOT_FEATURE_MODULE_FILES` 与 **`PILOT_FEATURE_CP_MEMORY`**（`cp_mem->read/write/patch`）。
-  - **CP UIPC v4 底座（上游 `patch/cp/uipc_v4`）**：需预装 `/cp/cpapp-b.bin` 两处 UIPC v4 接收钩子（`0x004A7E52` + `0x00C12D68`）；缺失时本模块开机自检自动 Fail-Closed 锁闭、对 CP **0 写入**。
-  - **菜单框架扩展（`menu-ui/`、`include/pilot.h`）**：基于 **[Himpq/Pilot](https://github.com/Himpq/Pilot)**（`MIT License`，完整原文保留于 [`menu-ui/LICENSE`](menu-ui/LICENSE)）的 `modules/menu_ui` 与 `patch/pilot.h`（ABI v2）适配并扩展，新增 `pilot_ui_get_language_v1`、`pilot_ui_register_lang_cb_v1`、`pilot_ui_register_option_help_v1`、`pilot_ui_set_module_title_v1` 四个可选符号；控制器通过 `dlsym` 可选探测，即使搭配上游原版 `pilot_menu_ui.so` 也可安全加载并自动降级（关闭语言自动同步与 `[?]` 指南弹窗）。
+本项目依赖 Pilot 的 AP 模块 ABI v2 和 CP UIPC v4。AP ABI 的开发基线来自 Pilot v0.2.0，采用 MIT 许可。相机内菜单模块由 Pilot 的 Menu UI 改编，其 MIT 许可保留于本仓库。较新 Pilot 发行版请查阅对应版本的上游许可。\
+This project depends on Pilot’s AP module ABI v2 and CP UIPC v4. The AP ABI baseline is Pilot v0.2.0, released under the MIT license. This project adapts Pilot’s Menu UI and retains its MIT license. Consult upstream for the license of each later Pilot release.
 
-## 2. 预拍摄架构参考署名 / Architecture Reference Attribution
+- [Himpq/Pilot](https://github.com/Himpq/Pilot)
+- [Pilot v0.2.0 LICENSE](https://github.com/Himpq/Pilot/blob/v0.2.0/LICENSE)
+- [Menu UI LICENSE](menu-ui/LICENSE)
 
-- **预拍摄架构设计参考**：**`cjryrx/a7c2-precapture`（`v0.3.0-research`，非商业署名）**。本仓库围绕 Sony ILCE-6700（Ver.2.00）重新独立分析、验证了 AP/CP 内存偏移、状态洞穴与保护策略。
+预拍控制器和菜单扩展访问相机运行内存，模块配置保存在 SD 卡。本仓库提供预拍模块和自行构建的拍摄钩子。原厂固件镜像、AP/CP 分区镜像及 Pilot 刷写工具请从相应来源获取。\
+The controller and menu extension access camera memory at runtime and store module settings on the SD card. This repository distributes the pre-capture modules and project-built capture hooks. Obtain factory firmware, AP/CP partition images, and Pilot flashing tools from their respective sources.
 
-## 3. 商标与非关联声明 / Trademarks & Disclaimer
+## 参考与商标 / References and trademarks
 
-- Sony、α / Alpha、ILCE-6700 等名称与标识均为索尼集团公司（Sony Group Corporation）及其关联方商标。
-- 本项目为独立技术研究与开源实验模块，与 Sony 官方无任何关联、赞助或背书关系。
-- 使用本模块仅限个人学习与科研自测，所有风险由使用者自行承担（详见各阶段文档中的安全说明与急停机制）。
-- **Pilot 基座刷写安全提示**：本预拍摄模块本身仅操作运行期 RAM，但前置 AP 底座（改写 `/usr/lib/appFw.so`、`/usr/lib/pilot.so` 与清理 `/dev/nflasha5` `WBI2` 快照头）与 CP UIPC v4 底座（改写无冗余备份的 `/dev/nflasha8` `/cp/cpapp-b.bin`）涉及持久闪存写入；写入期断电或校验失效存在导致无法开机、CP 启动异常甚至变砖（目前无已验证纯软件救砖通道）及影响官方保修/升级的风险，且装好底座后 UIPC v4 通道本身无鉴权，请仅加载经过审计的可信 `.so` 模块。
+预拍摄架构参考 **cjryrx/a7c2-precapture v0.3.0-research**。本仓库的模块针对 ILCE-6700 Ver.2.00。Sony、α、Alpha 和 ILCE-6700 是 Sony 集团及其关联方的商标。本项目为独立项目，与 Sony 无隶属或赞助关系。\
+The pre-capture architecture drew on **cjryrx/a7c2-precapture v0.3.0-research**. The modules in this repository target the ILCE-6700 Ver.2.00. Sony, α, Alpha, and ILCE-6700 are trademarks of Sony Group and its affiliates. This independent project has no affiliation with or endorsement from Sony.
 
-## 4. 无专有固件与无刷写器策略 / Zero Proprietary Firmware & Installer Policy
-
-- 本仓库**不包含、也不分发**任何 Sony 原厂固件镜像、`appFw.so`、`cpapp-b` 分区二进制或其他受版权保护的原厂闭源二进制文件。
-- 本仓库**不包含** AP/CP 固件底座刷写工具（`pilot_ap_flash` / `cp_flash`）；底座安装与恢复请使用上游 **[Himpq/Pilot](https://github.com/Himpq/Pilot)**。
-- `stage4-cp-hooks/` 中涉及原厂字节比对或 Unicorn 仿真的脚本默认要求用户自行准备合法来源的本地参考二进制，不会从本仓库下载或托管。
+[Pilot 刷写风险与责任 / Pilot flashing risks and liability](README.md#兼容性与-pilot-依赖--compatibility-and-pilot-dependency)

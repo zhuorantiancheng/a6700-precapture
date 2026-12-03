@@ -5,3 +5,4 @@ __pycache__/
 *_tmp.c
 .DS_Store
 Thumbs.db
+archive/sd-stage*-package/
