@@ -1,8 +1,8 @@
-# Sony ILCE-6700 (Ver.2.00) Stage-4 RAM-Only Pre-Capture (`v5.8.2-menu-i18n-guide`)
+# Sony ILCE-6700 (Ver.2.00) 预拍摄（Pre-Capture）
 
 > **RAM-only Pre-Capture Pilot module for Sony ILCE-6700 (α6700) Ver.2.00**: built on upstream **[Himpq/Pilot](https://github.com/Himpq/Pilot)** (`ABI v2` + `CP UIPC v4`), featuring zero flash writes, zero AP firmware patches, boot-default OFF, bilingual EN/ZH UI synced to camera language (`0x05EA`), native `[?]` in-camera guides (`0x221`/`0x222`), and a single-screen 6-row menu with 4-tier RAW Headroom (`8/6/4/2` slots).
 
-针对 **Sony ILCE-6700（α6700）Ver.2.00** 的运行期纯内存预拍摄（Pre-Capture）Pilot 模块与增强菜单框架，当前正式预发行版本为 **`stage4-precap-v5.8.2-menu-i18n-guide`**。
+针对 **Sony ILCE-6700（α6700）Ver.2.00** 的运行期纯内存预拍摄（Pre-Capture）Pilot 模块与增强菜单框架，当前正式预发行版本为 **`v5.8.2-menu-i18n-guide`**。
 
 ---
 
@@ -71,7 +71,7 @@
 2. **获取与成对部署**：
    - 从 [**Release `v5.8.2`**](https://github.com/zhuorantiancheng/a6700-precapture/releases/tag/v5.8.2) 下载 `a6700-precap-v5.8.2-menu-i18n-guide.zip`（或直接使用仓库内 [`sd-stage4-package/pilot/`](sd-stage4-package/pilot/)）；
    - 将 `pilot/` 目录下全部文件（**强烈建议成对更新 `pilot_menu_ui.so` 与 `pilot_precapture_ctrl.so`**，仅留上游旧版 `pilot_menu_ui.so` 将降级丢失语言自动同步与 `[?]` 指南）覆盖到 SD 卡根目录 `/pilot/`；
-   - 完整上机检查步骤、安全边界与日志取回说明见：[`sd-stage4-package/README-阶段4预拍摄测试步骤与安全说明.md`](sd-stage4-package/README-阶段4预拍摄测试步骤与安全说明.md)。
+   - 完整上机检查步骤、安全边界与日志取回说明见：[`sd-stage4-package/README-预拍摄测试步骤与安全说明.md`](sd-stage4-package/README-预拍摄测试步骤与安全说明.md)。
 
 ---
 
@@ -82,7 +82,7 @@
 ├── include/                      # Pilot ABI v2 头文件 (pilot.h) 与扩展 UI 接口 (pilot_ui.h)
 ├── menu-ui/                      # Pilot 菜单框架 (MIT, 基于 Himpq/Pilot：0x05EA 语言同步 + 0x221/0x222 指南)
 ├── stage4-cp-hooks/              # CP RAM ARMv7 Thumb-2 汇编钩子、LD 脚本与 Unicorn 仿真验证脚本
-├── stage4-precapture/            # Stage-4 预拍控制器源码、ASan/UBSan 37 项单测与 QEMU 冒烟脚本
+├── stage4-precapture/            # 预拍摄控制器源码、ASan/UBSan 37 项单测与 QEMU 冒烟脚本
 ├── sd-stage4-package/            # v5.8.2 SD 卡直用包 (pilot/*.so, modules.json, SHA256SUMS.txt, 使用说明)
 ├── stage1-probe/                 # 早期阶段 1 只读探针源码（留档）
 ├── stage2-ctrl/                  # 早期阶段 2 控制原型源码（留档）
