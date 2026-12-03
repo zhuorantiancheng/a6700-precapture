@@ -16,6 +16,7 @@
 - Sony、α / Alpha、ILCE-6700 等名称与标识均为索尼集团公司（Sony Group Corporation）及其关联方商标。
 - 本项目为独立技术研究与开源实验模块，与 Sony 官方无任何关联、赞助或背书关系。
 - 使用本模块仅限个人学习与科研自测，所有风险由使用者自行承担（详见各阶段文档中的安全说明与急停机制）。
+- **Pilot 基座刷写安全提示**：本预拍摄模块本身仅操作运行期 RAM，但前置 AP 底座（改写 `/usr/lib/appFw.so`、`/usr/lib/pilot.so` 与清理 `/dev/nflasha5` `WBI2` 快照头）与 CP UIPC v4 底座（改写无冗余备份的 `/dev/nflasha8` `/cp/cpapp-b.bin`）涉及持久闪存写入；写入期断电或校验失效存在导致无法开机、CP 启动异常甚至变砖（目前无已验证纯软件救砖通道）及影响官方保修/升级的风险，且装好底座后 UIPC v4 通道本身无鉴权，请仅加载经过审计的可信 `.so` 模块。
 
 ## 4. 无专有固件与无刷写器策略 / Zero Proprietary Firmware & Installer Policy
 
