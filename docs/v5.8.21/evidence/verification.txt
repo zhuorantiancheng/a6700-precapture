@@ -1,0 +1,14 @@
+v5.8.20 pre-capture radio: (187, 187, 187)
+C1 pre-capture radio: (187, 51, 0)
+C2 pre-capture radio: (187, 51, 0)
+C1 covered stock radio: (187, 187, 187)
+C1 stock radio after reassignment: (187, 51, 0)
+MARK rear1-c1
+SAVED_CUSTOM_KEY 1
+MARK c1-picker
+PICKER_ENTRY 0x2d0 (4, 6, 1199, 2) EXPECTED (4, 6, 1199, 2)
+MARK c1-covered
+SAVED_CUSTOM_KEY 2
+MARK c2-picker
+PICKER_ENTRY 0x2d1 (4, 6, 1199, 2) EXPECTED (4, 6, 1199, 2)
+MARK c1-stock-restored

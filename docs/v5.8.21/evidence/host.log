@@ -1,0 +1,62 @@
+[PASS 1/12] Boot self-test ready=1, default OFF, strictly 0 writes
+[PASS 2/12] Missing CP UIPC v4 base fails closed (0 writes)
+[PASS 3/13] Dirty executable code slot 0x00551200 triggers Fail-Closed lock
+[PASS 4/12] Dirty state cave 0x01abd800 triggers Fail-Closed lock
+[PASS 5/13] ARM order verified (state->5x<=256B cave->4 hooks->backup guards->tail->G_F0)
+[PASS 6/12] Stage C failure rolls back armed hooks in reverse order (G_F0=0)
+[PASS 7/12] Stage D G_F0 write failure rolls back all 4 newly armed hooks
+[PASS 8/12] Safe OFF works while busy (keeps hooks); Unhook refuses while busy/tokens>0
+[PASS 9/13] Unhook restores 100% stock 4x4B & exact 1232 B stock slot + zeroes state cave
+[PASS 10/12] Live Time(0.8s) & Headroom(4/2/6) updates verified without resetting tokens
+[PASS 11/12] SAFE_STOP dormant and corrupt config left intact
+[PASS 12/15] Collect Mode toggle: continuous RO telemetry, read-error abort, runtime-only flag
+[PASS 14/16] Idle samples add no writes, PLAY records use one log with an I/O failure fallback
+[PASS 15/15] 1B3D prohibition gate: refuses arm with 0 writes (E-shutter only)
+[PASS 16/16] Occupied state after boot blocks ARM and Unhook; clean retry works
+[PASS 17/17] PLAY-gate inputs resolved from the handler's own accessors (8/8)
+[PASS 18/18] Decoded accessor overrides a stale literal (no silent fallback)
+[PASS 19/19] Playback action is read-only: reports the values, serves the trace, and never writes
+[PASS 20/20] Collect is self-describing and yields one PLAY verdict line
+[PASS 21/21] Grouping telemetry distinguishes NONE from CONTINUATION, 0 writes
+[PASS 22/37] Native shutter transitions, external change, idle restore, rollback and read failure
+[PASS 23/23] Logging: boot banner, WARN mirrored, duplicates collapsed, byte budget announced
+[PASS 24/24] Trace is printable (no spill); report is state-independent and writes nothing even when the pipeline is busy
+[PASS 25/25] Capture window: tagged NORMAL/PRECAP, records transitions, closes with a summary, writes nothing
+[PASS 26/26] Disarm reports a stuck registration up front, writes nothing
+[PASS 27/27] Arming over a stuck registration warns first, writes nothing
+[PASS 28/28] Count notification branch remains stock throughout ARM and disarm
+[PASS 29/29] Foreign gate bytes reported, never patched blind
+[PASS 30/30] Stale gate patch from a power loss is healed at boot
+[PASS 31/31] Late CP sampling records observed transitions only
+[PASS 32/32] RO pass=/g73= telemetry and residual-token re-arm block verified
+[PASS 33/34] Safe cave 0x01ABD800, CP_BOOT_G_SELFHEAL, and pool(a/f/u) telemetry verified
+[PASS 34/37] v5.7.4 raw_u_base ARM seeding, gated reconcile, fallback, rbase/wbuf RO telemetry & unhook cleanup verified
+[PASS 35/37] Eight range options, RAW Headroom (4/4), and legacy 15-frame load maps to the 5-frame CP limit
+[PASS 36/39] Chinese menus and English shooting toasts
+[PASS 37/39] English guides and compact shooting toasts
+[PASS 38/38] C1/C2 assignment, persistence, and shared shutter transitions verified
+[PASS 39/39] Body slot persistence, shutter recall and disable cleanup
+[PASS 40/40] Native shortcut assignments stored on card and blocked after disable
+[PASS 41/42] S/A intent survives stock shutter recall and busy retry
+[PASS 42/42] Native registration callback, SD reload and independent recall for all three slots
+[PASS 43/43] Backup guard failure held G OFF; disable restored both native calls
+[PASS 44/45] S/A persists On/Off, delays for busy/unknown/late press, restores when idle
+[PASS 45/45] Legacy and incomplete configs, missing UIPC, and SAFE_STOP stay off
+[PASS 46/46] Live icons follow armed, actual buffering, recording, release and disable
+[PASS 47/47] Unregistered and damaged body presets fail closed without consuming ordinary intent
+[PASS 48/48] Lost CP acknowledgement retains hooks while enable gate is unconfirmed
+[PASS 49/49] SAFE_STOP I/O failure keeps manual and automatic arming dormant
+[PASS 50/51] Failed RAW state write cannot open the CP gate
+[PASS 51/51] Lost hook acknowledgement rolls back the branch that was actually written
+[PASS 52] Dropped CP bit hides ON, waits for capture to drain and recovers once
+[PASS 53] An early mechanical-shutter change preserves S/A and MR3 intent
+[PASS 54] MR1/2/3 and A recall use live quiescence despite nonzero completion payload
+[PASS 55] Foreign gate bytes and Sony timeshift prohibition block automatic repair
+[PASS 56] Two independently verified CP restarts restore hooks and seed a fresh RAW baseline
+[PASS 57] A change between ordinary dial positions recalls their shared PreCap preference
+[PASS 58] An acknowledged but stale card write remains pending until verified
+[PASS 59] MR3 registers ON and its temporary toggle leaves the saved MR and A settings intact
+[PASS 60] No automatic writes if the native mode accessor cannot be verified
+[PASS 61] Startup restore waits for S1 release and the live-view icon
+
+ALL ASAN+UBSAN STAGE-4 CONTROLLER TESTS PASSED!

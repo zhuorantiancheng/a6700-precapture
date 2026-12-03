@@ -32,7 +32,7 @@
 #define LV_TEXT_ARG_COUNT_OFF          0x328u
 #define LV_TEXT_GEOMETRY_OFF           0x18u
 #define LV_TEXT_FONTS_OFF              0x44u
-#define PILOT_LV_TEXT_FONT_RID         0x0207A018u /* native movie recording-time font */
+#define PILOT_LV_TEXT_FONT_RID         0x0207A03Eu /* style_cmn.uxc: 18/14 vs timer 22/16 */
 #define PILOT_LV_TEXT_DEFAULT_FONT_RID 0x0207A000u
 
 typedef void (*lv_presenter_update_fn)(void *presenter, uint32_t flag);
@@ -55,6 +55,7 @@ static const struct lv_text_geometry g_lv_text_geometry[2] = {
 
 struct lv_text_render_probe {
     const char *text;
+    uint32_t fonts[2];
     void *sprite;
     uint32_t calls;
 };
@@ -78,13 +79,8 @@ static void pilot_lv_set_string_cstr_hook(void *sprite, const char *text)
 {
     struct lv_text_render_probe *probe = g_lv_render_probe;
     if (probe && text == probe->text) {
-        /* This is the font profile used by the original small Pilot banner.
-         * Apply it after the native layout/font setup and before setString.
-         */
-        uint32_t fonts[2] = {
-            PILOT_LV_TEXT_FONT_RID, PILOT_LV_TEXT_DEFAULT_FONT_RID
-        };
-        g_lv_set_text_font(sprite, fonts, 2u);
+        /* Apply the selected fonts after the native layout setup. */
+        g_lv_set_text_font(sprite, probe->fonts, 2u);
         probe->sprite = sprite;
         ++probe->calls;
     }
@@ -276,21 +272,30 @@ static void lv_apply_banner_common(void *presenter, int is_evf)
     memcpy(&native_geometry, param + LV_TEXT_GEOMETRY_OFF,
            sizeof(native_geometry));
     memcpy(native_fonts, param + LV_TEXT_FONTS_OFF, sizeof(native_fonts));
+    struct lv_text_render_probe probe = {
+        .text = text,
+        .fonts = { PILOT_LV_TEXT_FONT_RID, PILOT_LV_TEXT_DEFAULT_FONT_RID },
+    };
+    /* Keep the native language-aware fonts available to other modules that
+     * submit non-ASCII text through the shared Pilot text service. */
+    for (const unsigned char *p = (const unsigned char *)text; *p; ++p) {
+        if (*p >= 0x80u) {
+            memcpy(probe.fonts, native_fonts, sizeof(probe.fonts));
+            break;
+        }
+    }
     param[LV_TEXT_VISIBLE_OFF] = 1u;
     *(uint32_t *)(param + LV_TEXT_RID_OFF) = 0xFFFFFFFFu;
     *(const char **)(param + LV_TEXT_CSTR_OFF) = text;
     *(uint32_t *)(param + LV_TEXT_ARG_COUNT_OFF) = 0u;
     memcpy(param + LV_TEXT_GEOMETRY_OFF, geometry, sizeof(*geometry));
-    *(uint32_t *)(param + LV_TEXT_FONTS_OFF) = PILOT_LV_TEXT_FONT_RID;
-    *(uint32_t *)(param + LV_TEXT_FONTS_OFF + 4u) =
-        PILOT_LV_TEXT_DEFAULT_FONT_RID;
+    memcpy(param + LV_TEXT_FONTS_OFF, probe.fonts, sizeof(probe.fonts));
 
     /* Optional Canvas integration. When pilot_canvas.so is loaded, bind/sync
      * its native Sprite and independent text slots for this display (LCD/EVF)
      * BEFORE the widget update draws. */
     lv_canvas_attach(widget, is_evf);
 
-    struct lv_text_render_probe probe = { text, NULL, 0u };
     g_lv_render_probe = &probe;
     ((lv_text_widget_update_fn)widget_vtable[0x150u / 8u])(widget);
     g_lv_render_probe = NULL;
@@ -311,12 +316,12 @@ static void lv_apply_banner_common(void *presenter, int is_evf)
         snprintf(message, sizeof(message),
                  "PILOT_LV_UI_RENDER kind=%s idx=%u seq=%u cstr_calls=%u "
                  "bytes=%zu widget=%p sprite=%p xy=%d,%d wh=%d,%d "
-                 "font=0x%x profile=small-left native_rid=0x%x "
+                 "font=0x%x native_rid=0x%x "
                  "native_visible=%u",
                  is_evf ? "EVF" : "LCD", idx, seq, probe.calls,
                  strlen(text), widget, probe.sprite,
                  geometry->x, geometry->y, geometry->width, geometry->height,
-                 PILOT_LV_TEXT_FONT_RID, rid, (unsigned)visible);
+                 probe.fonts[0], rid, (unsigned)visible);
         ui_log(message);
         state->error = NULL;
     }
@@ -327,15 +332,19 @@ done:
     pthread_mutex_unlock(&g_lv_render_lock);
 }
 
+#include "pilot_lv_precapture.inc"
+
 static void pilot_lv_lcd_update_hook(void *presenter, uint32_t flag)
 {
     g_orig_lv_lcd_update(presenter, flag);
+    lv_apply_precapture_icon(presenter, 0);
     lv_apply_banner_common(presenter, 0);
 }
 
 static void pilot_lv_evf_update_hook(void *presenter, uint32_t flag)
 {
     g_orig_lv_evf_update(presenter, flag);
+    lv_apply_precapture_icon(presenter, 1);
     lv_apply_banner_common(presenter, 1);
 }
 

@@ -127,3 +127,5 @@ lines.append("#endif /* CP_HOOKS_A6700_H */")
 hdr_path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
 print(f"Generated {bin_path.name} ({len(blob)} bytes @ 0x{CODE_BASE:08X}, sha256={hashlib.sha256(blob).hexdigest()[:16]}...) and {hdr_path.name}")
 PY
+
+python3 "$script_dir/build_backup_guard.py"

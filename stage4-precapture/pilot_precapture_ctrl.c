@@ -5,7 +5,8 @@
  *   - 0 flash writes; 0 AP firmware patches (NEVER invokes api->memory_patch).
  *   - Requires Pilot CP UIPC v4 base installed (verified read-only at 0x004A7E52
  *     & 0x00C12D68 before any write). Fails closed with 0 writes if absent.
- *   - Boot-Default OFF: every boot starts with Pre-Capture OFF (0 CP writes on boot).
+ *   - Boot defaults to OFF. A saved body mode may arm after startup self-test
+ *     and after native still capture is ready.
  *   - Fail-Closed startup self-test:
  *       * AP 9/9 anchors byte-exact;
  *       * CP core 4/4 + 4 hook-site anchors (stock or exact Stage-4 patch);
@@ -25,6 +26,7 @@
 #include "../include/pilot.h"
 #include "../include/pilot_ui.h"
 #include "../stage4-cp-hooks/cp_hooks_a6700.h"
+#include "../stage4-cp-hooks/cp_backup_guard_a6700.h"
 
 #include <dlfcn.h>
 #include <link.h>
@@ -83,7 +85,7 @@ static int fix_sites_restore(const PilotApi *api, char *out, size_t cap);
 #include <time.h>
 #include <unistd.h>
 
-#define STAGE4_VERSION        "stage4-precap-v5.8.2-menu-i18n-guide"
+#define STAGE4_VERSION        "stage4-precap-v5.8.20-boot-focus"
 #define MODULE_UI_NAME        "pilot_precapture_ctrl.so"
 #define CONFIG_FILE_NAME      "config.json"
 #define LOG_FILE_NAME         "stage4_log.txt"
@@ -182,40 +184,23 @@ static const struct play_gate_input kPlayGate[PLAY_GATE_COUNT + 1u] = {
 #define PLAYFIX_IDLE_RETRY_COUNT 4
 #define PLAYFIX_IDLE_RETRY_MS    100u
 
-/* --- Shutter type ---------------------------------------------------------
- *
- * Pre-capture needs the electronic shutter, but the body still lets the mode be
- * armed with the mechanical shutter selected, where it cannot work.
- *
- * 2026-11-29 device result: writing `setting_still_shutter_type` (0x04BD) does
- * NOT change the actual shutter. The log showed the write succeeding and reading
- * back 1, the restore reading back 0, and then the very next arm finding 1
- * again -- the firmware recomputes this slot within seconds. The `re_throwing`
- * in its enum names is literal: it is a mirror of another setting, not the
- * setting. Writing property storage cannot work here because the model, the UI
- * and the hardware all learn about a shutter change through the property
- * notification path, which this module deliberately does not use.
- *
- * So the module no longer pretends to switch it. Instead it measures the
- * candidate properties read-only and refuses to arm while the body is
- * mechanical, telling the operator what to change. That at least stops the
- * "armed but cannot work" state, which is what the operator actually hit.
- */
+/* ILCE-6700 Ver.2.00 still shutter. The native menu commits 0x04BD
+ * through the model transaction at 0x02D2E204 (caller 0x0236D384).
+ * The separate 0x04B2 transaction does not switch the still shutter. */
 #define PROP_STILL_SHUTTER_ACCESSOR_SET 0x02F7680Cu
 #define PROP_STILL_SHUTTER_ACCESSOR_ACT 0x02F76820u
 #define PROP_STILL_SHUTTER_SET_FALLBACK 0x08D37388u
 #define PROP_STILL_SHUTTER_ACT_FALLBACK 0x08D3738Cu
-/* 0x04B2 setting_shutter_type, resolved the same way; logged as a candidate so a
- * run with the menu toggled shows which property actually tracks the setting. */
-#define PROP_SHUTTER_TYPE_SET_FALLBACK 0x08D372D4u
-#define SHUTTER_MECHANICAL 0u
-#define SHUTTER_ELECTRONIC 1u
-#define SHUTTER_STATE_FILE "shutter_state.txt"
+#define PROP_SHUTTER_TYPE_SET_FALLBACK  0x08D372D4u
+#define APPFW_SHUTTER_MODEL_INIT       0x02D1B0BCu
+#define APPFW_SHUTTER_MODEL_SET        0x02D2E204u
+#define SHUTTER_MECHANICAL 0
+#define SHUTTER_ELECTRONIC 1
 
 static uintptr_t g_shutter_set_off = PROP_STILL_SHUTTER_SET_FALLBACK;
 static uintptr_t g_shutter_act_off = PROP_STILL_SHUTTER_ACT_FALLBACK;
-static uint32_t g_shutter_orig = SHUTTER_MECHANICAL;
-static int g_shutter_changed = 0;
+static int g_shutter_restore_pending; /* guarded by g_cp_lock */
+static int g_shutter_owned_dial = -1; /* guarded by g_cp_lock */
 
 /* 0x0998 / 0x0999: num_of_writing_buffer_images_slot1 / slot2 ({set} slots).
  * Non-zero while AP still holds saved RAW/JPEG buffers pending SD card write;
@@ -548,13 +533,22 @@ static const uint8_t kUipcHandlerHead[8] = { 0x30u, 0x78u, 0x7eu, 0x28u, 0x04u, 
 #define AP_BSS_PROHIBITED       0x08D9BCF0u /* timeshift_prohibited (0x1B3D) */
 
 /* --- Menu option tables --- */
+/* Keep the schema-4 values so existing time and frame selections still load. */
+enum {
+    LIMIT_COUNT_5 = 0,
+    LIMIT_COUNT_10 = 1,
+    LIMIT_LEGACY_COUNT_15 = 2,
+    LIMIT_TIME = 3,
+    LIMIT_MODE_COUNT
+};
+
 enum {
     PRE_TIME_COUNT   = 6,
     TRIGGER_COUNT    = 3,
-    LIMIT_MODE_COUNT = 4,
     HEADROOM_COUNT   = 4,
-    PRE_RANGE_COUNT  = 9, /* 0..5: 0.1s..1.0s; 6..8: 5/10/15 frames */
-    MENU_OPT_COUNT   = 5  /* Pre-Capture, Pre-Shoot Range, Start Trigger, RAW Headroom, Collect Mode */
+    PRE_RANGE_COUNT  = PRE_TIME_COUNT + 2, /* six time limits, 5 and 10 frames */
+    PHOTO_KEY_COUNT  = 4,
+    MENU_OPT_COUNT   = 5
 };
 
 static const char *const kPreTimeChoices[PRE_TIME_COUNT] = {
@@ -572,11 +566,14 @@ static const uint8_t kTriggerMaskG_F1[TRIGGER_COUNT] = {
 };
 
 static const char *const kLimitModeChoices[LIMIT_MODE_COUNT] = {
-    "Count(Safe 5f)", "Count(10f)", "Count(15f)", "Time (ms)"
+    [LIMIT_COUNT_5] = "Count(Safe 5f)",
+    [LIMIT_COUNT_10] = "Count(10f)",
+    [LIMIT_LEGACY_COUNT_15] = "Count(Safe 5f)",
+    [LIMIT_TIME] = "Time (ms)"
 };
 
 static const char *const kRangeLogNames[PRE_RANGE_COUNT] = {
-    "0.1s", "0.2s", "0.3s", "0.5s", "0.8s", "1.0s", "5f", "10f", "15f"
+    "0.1s", "0.2s", "0.3s", "0.5s", "0.8s", "1.0s", "5f", "10f"
 };
 
 /* Legacy config.json headroom_idx indices: 0=Safe(6), 1=Balanced(4), 2=Strict(8), 3=Max(2) */
@@ -587,7 +584,7 @@ static const uint32_t kHeadroomSlots[HEADROOM_COUNT] = {
     6u, 4u, 8u, 2u
 };
 
-/* --- Bilingual UI copy (English & Simplified Chinese) ---
+/* --- English UI copy ---
  * NOTE: stage4_log.txt and precap_trace.txt remain strictly ASCII English. */
 struct precap_i18n {
     const char *module_title;
@@ -620,12 +617,14 @@ struct precap_i18n {
     const char *toast_off_stuck;
     const char *toast_arm_while_stuck;
     const char *toast_need_eshutter;
+    const char *toast_shutter_restore_pending;
+    const char *toast_shutter_restore_failed;
     const char *toast_mode_prohibited;
     const char *toast_cp_read_err_fmt;
     const char *toast_busy_fmt;
     const char *toast_hook_fail_fmt;
     const char *toast_write_err_off;
-    const char *toast_on_fmt;
+    const char *toast_on;
     const char *toast_range_fmt;
     const char *toast_trig_fmt;
     const char *toast_headroom_fmt;
@@ -644,19 +643,21 @@ static const struct precap_i18n kI18n[2] = {
     [PILOT_UI_LANG_EN] = {
         .module_title = "Pre-Capture",
         .module_desc =
-            "Pre-Capture v5.8.2 (E-Shutter + Burst)\n"
-            "Buffers moments before full shutter press.\n"
-            "Starts OFF on boot; press [?] for guides.",
+            "Pre-Capture 5.8.19\n"
+            "Restores the last On/Off setting when the camera is idle.\n"
+            "Assign Pre-Capture in Custom Key/Dial Set. or Fn Menu Settings.\n"
+            "Use Camera Set. Memory to register the current state with mode 1, 2 or 3.\n"
+            "Disable module here before removal.",
         .opt_labels = {
             "Pre-Capture",
-            "Pre-Shoot Range",
-            "Start Trigger",
-            "RAW Headroom",
-            "Collect Mode",
+            "Range",
+            "Trigger",
+            "RAW Reserve",
+            "Trace",
         },
         .opt_descs = {
-            "Records frames captured before full shutter press. Requires Electronic Shutter and Continuous Shooting.\n"
-            "Resets to Off on reboot; turning Off restores stock memory.",
+            "Records frames captured before full shutter press. Select Continuous Shooting first.\n"
+            "Turns on Electronic Shutter. Selecting Mechanical Shutter stops Pre-Capture.",
             "Sets how long or how many frames before shutter release to keep.\n"
             "Time limits scale with burst speed; frame limits are safer for RAW bursts.",
             "Chooses which button starts pre-buffering frames before you press the shutter all the way down.",
@@ -666,7 +667,7 @@ static const struct precap_i18n kI18n[2] = {
             "Does not modify camera memory; resets to Off on reboot.",
         },
         .opt_extra = {
-            "Requires Electronic Shutter + Continuous Shooting",
+            "Select Continuous Shooting before enabling",
             "Changes apply live when Pre-Capture is On",
             "Hold trigger to buffer, full-press shutter to save",
             "RAW only; changes apply live when Pre-Capture is On",
@@ -674,10 +675,10 @@ static const struct precap_i18n kI18n[2] = {
         },
         .enable_choice_descs = {
             "Enable Pre-Capture.\n"
-            "Checks Electronic Shutter and idle status before arming.\n"
+            "Switches to Electronic Shutter before arming.\n"
             "Hold trigger to buffer, full-press shutter to save.",
             "Disable Pre-Capture.\n"
-            "Stops pre-buffering immediately and restores stock capture behavior once writing finishes.",
+            "Stops pre-buffering. Mechanical Shutter returns when shooting and card writing finish.",
         },
         .range_choices = {
             "0.1 sec",
@@ -686,9 +687,8 @@ static const struct precap_i18n kI18n[2] = {
             "0.5 sec",
             "0.8 sec",
             "1.0 sec",
-            "5 Frames (Rec.)",
+            "5 Frames",
             "10 Frames",
-            "15 Frames",
         },
         .range_choice_descs = {
             "Keeps frames from the 0.1 seconds before shutter release.\n"
@@ -707,8 +707,6 @@ static const struct precap_i18n kI18n[2] = {
             "Most reliable choice for RAW + JPEG with ample buffer headroom.",
             "Keeps up to 10 frames before shutter release.\n"
             "Good for sports and wildlife when you need a longer window.",
-            "Keeps up to 15 frames before shutter release.\n"
-            "Uses more buffer memory; best with JPEG or fast SD cards.",
         },
         .trigger_choices = {
             "Half-Press (S1)",
@@ -736,8 +734,8 @@ static const struct precap_i18n kI18n[2] = {
             "Best stability for compressed RAW with about 5 pre-capture frames.",
             "Reserves 4 RAW slots for a longer RAW window.\n"
             "Allows about 6-7 compressed RAW frames; wait for card write between bursts.",
-            "Reserves only 2 RAW slots (CP hook minimum).\n"
-            "Maximizes compressed RAW window (~8-9 frames / ~0.8s), but rapid bursts may stall while writing.",
+            "Requests 2 reserved RAW slots. The buffer keeps one extra slot for a frame in flight.\n"
+            "Near capacity, older pre-capture frames are released to keep shooting.",
         },
         .collect_choice_descs = {
             "Start read-only debug telemetry.\n"
@@ -748,43 +746,48 @@ static const struct precap_i18n kI18n[2] = {
         .toast_safe_stop_active    = "PreCap: SAFE_STOP active",
         .toast_need_cp_base_boot   = "PreCap: Need CP Base!",
         .toast_need_cp_base_arm    = "PreCap: Need CP UIPC v4 Base!",
-        .toast_safety_lock_boot    = "PreCap: SAFETY LOCKED!",
-        .toast_safety_lock_arm     = "PreCap: REFUSED (Safety Lock)",
+        .toast_safety_lock_boot    = "PreCap locked",
+        .toast_safety_lock_arm     = "PreCap locked",
         .toast_cp_api_missing      = "PreCap: CP patch API missing",
-        .toast_ready_off           = "PreCap: READY (OFF)",
+        .toast_ready_off           = "",
         .toast_ready_healed        = "PreCap: READY (healed G_F0)",
         .toast_heal_fail           = "PreCap: G_F0 heal FAIL!",
-        .toast_off_write_err       = "PreCap: OFF write err!",
-        .toast_off_stock           = "PreCap OFF (CP back to stock)",
-        .toast_off_drain           = "PreCap OFF (hooks kept for drain)",
+        .toast_off_write_err       = "Stop failed",
+        .toast_off_stock           = "PreCap OFF",
+        .toast_off_drain           = "Stopping PreCap",
         .toast_off_stuck           = "PreCap OFF - view on card, or reboot",
         .toast_arm_while_stuck     = "PreCap ON - last shots: card or reboot",
-        .toast_need_eshutter       = "PreCap: set Shutter Type=Electronic",
+        .toast_need_eshutter       = "PreCap: Electronic shutter unavailable",
+        .toast_shutter_restore_pending = "Shutter pending",
+        .toast_shutter_restore_failed  = "Check shutter type",
         .toast_mode_prohibited     = "PreCap blocked: mode prohibited (E-shutter only)",
         .toast_cp_read_err_fmt     = "PreCap: CP read err (%d/%d)",
         .toast_busy_fmt            = "PreCap: Busy (q=%u ref=%u), wait!",
         .toast_hook_fail_fmt       = "PreCap: %s",
         .toast_write_err_off       = "PreCap: WRITE ERR -> OFF",
-        .toast_on_fmt              = "PreCap ON: %s / %s",
-        .toast_range_fmt           = "Pre-Shoot Range: %s",
-        .toast_trig_fmt            = "Start Trigger: %s",
-        .toast_headroom_fmt        = "RAW Headroom: %s",
+        .toast_on                  = "PreCap ON",
+        .toast_range_fmt           = "Range: %s",
+        .toast_trig_fmt            = "Trigger: %s",
+        .toast_headroom_fmt        = "RAW: %s",
         .toast_collect_init        = "Collect: Still initializing...",
         .toast_collect_already     = "Collect: Already ON",
         .toast_collect_no_read     = "Collect: CP read unavailable",
         .toast_collect_thread_fail = "Collect: Failed to start thread",
-        .toast_collect_on          = "Collect ON (RO -> precap_trace.txt)",
-        .toast_collect_off         = "Collect OFF (saving summary...)",
-        .toast_collect_off_idle    = "Collect OFF (idle)",
-        .toast_collect_saved       = "Collect OFF (trace saved)",
-        .toast_collect_abort       = "Collect ABORT (read error)",
+        .toast_collect_on          = "Trace ON",
+        .toast_collect_off         = "Saving trace",
+        .toast_collect_off_idle    = "Trace OFF",
+        .toast_collect_saved       = "Trace saved",
+        .toast_collect_abort       = "Trace failed",
     },
+
     [PILOT_UI_LANG_ZH] = {
         .module_title = "预拍摄",
         .module_desc =
-            "预拍摄 v5.8.2 — 需「电子快门 + 连拍」\n"
-            "全按快门前提前缓存画面，不错过瞬间。\n"
-            "开机默认关闭，按 [?] 查看各项指南。",
+            "预拍摄 v5.8.19\n"
+            "普通档开机后在相机空闲时恢复上次开关。\n"
+            "在相机的自定义键或 Fn 菜单设置中分配预拍摄。\n"
+            "用「拍摄设置存储」将当前预拍开关登记到机身 1–3 档。\n"
+            "移除前请从此处停用模块。",
         .opt_labels = {
             "预拍摄",
             "预拍范围",
@@ -794,8 +797,7 @@ static const struct precap_i18n kI18n[2] = {
         },
         .opt_descs = {
             "在完全按下快门前持续预缓存画面，全按时一并保存。\n"
-            "仅支持「电子快门 + 连拍」模式。\n"
-            "每次开机自动重置为关；关闭空闲后自动恢复原厂状态。",
+            "请先选择连拍。开启时自动切到电子快门，手动切到机械快门会关闭预拍摄。",
             "设置保存快门前的预拍时长或预拍张数。\n"
             "按时长限制的实际张数随连拍速度变化；\n"
             "按张数限制更适合 RAW 连拍且缓存更稳妥。",
@@ -806,7 +808,7 @@ static const struct precap_i18n kI18n[2] = {
             "不修改相机内存；每次开机自动重置为关。",
         },
         .opt_extra = {
-            "前提：请先将相机设为「电子快门 + 连拍」",
+            "请先将拍摄模式设为连拍",
             "预拍摄开启时，更改此项会立即生效",
             "按住触发键开始预缓存，全按快门保存画面",
             "仅影响 RAW；预拍摄开启时更改立即生效",
@@ -814,10 +816,10 @@ static const struct precap_i18n kI18n[2] = {
         },
         .enable_choice_descs = {
             "开启预拍摄。\n"
-            "开启前自动校验电子快门与拍摄管线空闲状态。\n"
+            "拍摄管线空闲时自动切到电子快门。\n"
             "按住触发键开始预缓存，全按快门即保存快门前瞬间。",
             "关闭预拍摄。\n"
-            "立即停止预缓存，待当前缓存写完后自动恢复相机原厂拍摄状态。",
+            "立即停止预缓存，拍摄和写卡完成后自动恢复机械快门。",
         },
         .range_choices = {
             "0.1 秒",
@@ -826,9 +828,8 @@ static const struct precap_i18n kI18n[2] = {
             "0.5 秒",
             "0.8 秒",
             "1.0 秒",
-            "5 张 (推荐)",
+            "5 张",
             "10 张",
-            "15 张",
         },
         .range_choice_descs = {
             "保留快门前 0.1 秒内的画面。\n"
@@ -847,8 +848,6 @@ static const struct precap_i18n kI18n[2] = {
             "兼顾抓拍容错与 RAW 缓存余量，日常使用最推荐。",
             "保留全按快门前最多 10 张画面。\n"
             "适合运动、鸟类等需要更长回溯窗口的题材。",
-            "保留全按快门前最多 15 张画面。\n"
-            "缓存占用较高，建议搭配高速存储卡或 JPEG 使用。",
         },
         .trigger_choices = {
             "半按快门",
@@ -876,48 +875,14 @@ static const struct precap_i18n kI18n[2] = {
             "兼顾防爆池与压缩 RAW 约 5 张预拍窗口，日常最稳妥。",
             "预留 4 张 RAW 缓存余量，适度放宽预拍窗口。\n"
             "压缩 RAW 可留约 6-7 张，连拍后请等待写卡完成。",
-            "仅预留 2 张 RAW 缓存余量（CP 护池安全下限）。\n"
-            "压缩 RAW 最多约 8-9 张（适配 0.8 秒窗口），连续猛拍可能触发短暂写卡卡顿。",
+            "目标预留 2 张 RAW，另为在途帧保留 1 张余量。\n"
+            "接近满池时优先释放较早的预拍帧，给下一次拍摄留空间。",
         },
         .collect_choice_descs = {
             "开启只读调试采集。\n"
             "持续记录管线、RAW 缓存与回放门控状态到 precap_trace.txt，绝不写入相机内存。",
             "停止调试采集，并将本次汇总结果刷新保存到存储卡 precap_trace.txt。",
         },
-        .toast_safe_stop_dormant   = "预拍摄：已启用安全停用模式",
-        .toast_safe_stop_active    = "预拍摄：安全停用中",
-        .toast_need_cp_base_boot   = "预拍摄：需先安装 CP 底座",
-        .toast_need_cp_base_arm    = "预拍摄：需先安装 CP UIPC v4 底座",
-        .toast_safety_lock_boot    = "预拍摄：安全自检未通过，已锁定",
-        .toast_safety_lock_arm     = "预拍摄：未就绪或已安全锁定",
-        .toast_cp_api_missing      = "预拍摄：CP 写入接口不可用",
-        .toast_ready_off           = "预拍摄就绪（当前关）",
-        .toast_ready_healed        = "预拍摄就绪（已自动修复残留状态）",
-        .toast_heal_fail           = "预拍摄：残留状态修复失败",
-        .toast_off_write_err       = "预拍摄：关闭写入失败",
-        .toast_off_stock           = "预拍摄已关（已恢复原厂状态）",
-        .toast_off_drain           = "预拍摄已关（等待缓存写完）",
-        .toast_off_stuck           = "预拍摄已关（回看请读卡或重启）",
-        .toast_arm_while_stuck     = "预拍摄已开（上次照片请读卡或重启）",
-        .toast_need_eshutter       = "预拍摄：请先设为「电子快门」",
-        .toast_mode_prohibited     = "预拍摄已拦截：当前模式不支持（需电子快门）",
-        .toast_cp_read_err_fmt     = "预拍摄：CP 读取失败 (%d/%d)",
-        .toast_busy_fmt            = "预拍摄：缓存写入中 (q=%u ref=%u)，请稍候",
-        .toast_hook_fail_fmt       = "预拍摄开启失败：%s",
-        .toast_write_err_off       = "预拍摄：写入失败，已自动回退关闭",
-        .toast_on_fmt              = "预拍摄已开：%s / %s",
-        .toast_range_fmt           = "预拍范围：%s",
-        .toast_trig_fmt            = "触发方式：%s",
-        .toast_headroom_fmt        = "RAW 缓存预留：%s",
-        .toast_collect_init        = "调试采集：正在初始化，请稍候",
-        .toast_collect_already     = "调试采集：已处于开启状态",
-        .toast_collect_no_read     = "调试采集：CP 读取接口不可用",
-        .toast_collect_thread_fail = "调试采集：后台采集线程启动失败",
-        .toast_collect_on          = "调试采集已开（只读记录 trace）",
-        .toast_collect_off         = "调试采集已关（正在保存汇总）",
-        .toast_collect_off_idle    = "调试采集已关（当前空闲）",
-        .toast_collect_saved       = "调试采集已关（日志已保存）",
-        .toast_collect_abort       = "调试采集已中止（读取失败）",
     },
 };
 
@@ -926,15 +891,21 @@ struct stage4_config {
     int32_t trigger_idx;    /* default 0 = S1 */
     int32_t limit_mode_idx; /* default 0 = Count(Safe 5f) */
     int32_t headroom_idx;   /* default 0 = Safe (6 slots) */
+    int32_t photo_key_idx;  /* 0=off, 1=C1, 2=C2, 3=C3 */
+    uint32_t memory_saved;
+    uint32_t memory_armed;
+    uint32_t fn_slots;
+    int normal_armed;
 };
 
 static int32_t range_idx_from_cfg(const struct stage4_config *c)
 {
     if (!c)
-        return PRE_TIME_COUNT; /* default 5 Frames (Rec.) = index 6 */
-    if (c->limit_mode_idx >= 0 && c->limit_mode_idx <= 2)
+        return PRE_TIME_COUNT; /* default 5 Frames = index 6 */
+    if (c->limit_mode_idx >= LIMIT_COUNT_5 && c->limit_mode_idx <= LIMIT_COUNT_10)
         return PRE_TIME_COUNT + c->limit_mode_idx;
-    if (c->pre_time_idx >= 0 && c->pre_time_idx < PRE_TIME_COUNT)
+    if (c->limit_mode_idx == LIMIT_TIME &&
+        c->pre_time_idx >= 0 && c->pre_time_idx < PRE_TIME_COUNT)
         return c->pre_time_idx;
     return PRE_TIME_COUNT;
 }
@@ -944,7 +915,7 @@ static void apply_range_idx_to_cfg(int32_t range_idx, struct stage4_config *c)
     if (!c || range_idx < 0 || range_idx >= PRE_RANGE_COUNT)
         return;
     if (range_idx < PRE_TIME_COUNT) {
-        c->limit_mode_idx = 3;
+        c->limit_mode_idx = LIMIT_TIME;
         c->pre_time_idx = range_idx;
     } else {
         c->limit_mode_idx = range_idx - PRE_TIME_COUNT;
@@ -991,7 +962,7 @@ static int g_safety_ready = 0;
 static int g_safety_locked = 0;
 static int g_uipc_v4_ok = 0;
 static int g_hooks_installed = 0;
-static int g_precap_armed = 0; /* ALWAYS 0 on boot! */
+static int g_precap_armed = 0; /* Starts off until a saved body slot is applied. */
 static int g_ui_registered = 0;
 static uintptr_t g_appfw_base = 0;
 static uint32_t g_ap_matched = 0;
@@ -1000,14 +971,21 @@ static uint32_t g_hook_mask = 0;
 static uint32_t g_log_lines = 0;
 static uint32_t g_err_count = 0;
 static uint8_t g_last_gf[4] = { 0, 0, 0, 0 };
-static struct stage4_config g_cfg = { 3, 0, 0, 0 };
+static int g_precap_gate_lost;          /* guarded by g_state_lock */
+static int g_precap_gate_recovered;     /* guarded by g_cp_lock */
+static int g_precap_cp_restart_pending; /* guarded by g_cp_lock */
+static struct stage4_config g_cfg = { .pre_time_idx = 3 };
+static int g_disable_requested;
 
 static void trace_emit(const PilotApi *api, const char *line);
 static void resolve_play_field_offsets(const PilotApi *api, uintptr_t base);
+static void resolve_memory_dial(const PilotApi *api, uintptr_t base);
+static uintptr_t decode_prop_getter(const uint8_t *code, size_t len, uintptr_t pc);
 
-static int shutter_read_state(const PilotApi *api, uintptr_t base, char *msg, size_t cap);
+static int shutter_read_enum(const PilotApi *api, uintptr_t base, uintptr_t off);
+static int shutter_set_type(const PilotApi *api, uintptr_t base, uint32_t type);
+static int shutter_restore_when_idle(const PilotApi *api, uintptr_t base);
 static int unhook_cp_ram_to_stock(char *toast_out, size_t toast_cap);
-static void shutter_restore(const PilotApi *api, uintptr_t base, const char *why);
 
 /* The collection toggle is runtime-only and resets on reboot. */
 static int g_collect_on = 0;      /* menu toggle value */
@@ -1015,7 +993,8 @@ static int g_collect_running = 0; /* collector thread active */
 static int g_collect_stop_req = 0;
 
 /* Armed-only background RAW-pool baseline reconciler state. */
-static int g_reconcile_running = 0;          /* guarded by g_state_lock */
+static int g_reconcile_running = 0;
+static int g_photo_key_running;          /* guarded by g_state_lock */
 static uint32_t g_reconcile_idle_ticks = 0u; /* guarded by g_cp_lock */
 static uint32_t g_reconcile_last_u = 0u;     /* guarded by g_cp_lock */
 static void start_raw_reconcile_worker(void);
@@ -1187,53 +1166,23 @@ static void ui_register_lang_cb(const char *name, PilotUiLangChangeCb cb, void *
 #endif
 }
 
-static int probe_camera_lang_ro(const PilotApi *api, uintptr_t base)
-{
-    if (!api || !api->memory_read || base == 0u)
-        return PILOT_UI_LANG_EN;
-    uint8_t b4[4] = { 0 };
-    if (api->memory_read(base + g_lang_off, b4, sizeof(b4)) != PILOT_STATUS_OK)
-        return PILOT_UI_LANG_EN;
-    return (rd_u32_le(b4, 0u) == SONY_LANG_ZH_SIMPLIFIED)
-               ? PILOT_UI_LANG_ZH
-               : PILOT_UI_LANG_EN;
-}
-
-static int current_ui_lang(void)
-{
-#ifdef STAGE4_HOST_TEST
-    int ui_lang = host_test_ui_get_language();
-    if (ui_lang >= 0)
-        return (ui_lang == PILOT_UI_LANG_ZH) ? PILOT_UI_LANG_ZH : PILOT_UI_LANG_EN;
-#else
-    union {
-        void *object;
-        PilotUiGetLanguageFn function;
-    } resolved;
-    resolved.object = dlsym(RTLD_DEFAULT, PILOT_UI_GET_LANGUAGE_SYMBOL);
-    if (resolved.object) {
-        int ui_lang = resolved.function();
-        return (ui_lang == PILOT_UI_LANG_ZH) ? PILOT_UI_LANG_ZH : PILOT_UI_LANG_EN;
-    }
-#endif
-    const PilotApi *api;
-    uintptr_t base;
-    pthread_mutex_lock(&g_state_lock);
-    api = g_api;
-    base = g_appfw_base;
-    pthread_mutex_unlock(&g_state_lock);
-    return probe_camera_lang_ro(api, base);
-}
-
 static const struct precap_i18n *ui_str(void)
 {
-    int lang = current_ui_lang();
-    return &kI18n[(lang == PILOT_UI_LANG_ZH) ? PILOT_UI_LANG_ZH : PILOT_UI_LANG_EN];
+    return &kI18n[PILOT_UI_LANG_EN];
+}
+
+static int camera_ui_language(void)
+{
+#ifdef STAGE4_HOST_TEST
+    return host_test_ui_get_language();
+#else
+    return pilot_ui_get_language();
+#endif
 }
 
 static void apply_ui_language(int lang)
 {
-    int norm = (lang == PILOT_UI_LANG_ZH) ? PILOT_UI_LANG_ZH : PILOT_UI_LANG_EN;
+    const int norm = lang == PILOT_UI_LANG_ZH ? PILOT_UI_LANG_ZH : PILOT_UI_LANG_EN;
     const struct precap_i18n *t = &kI18n[norm];
 
     pthread_mutex_lock(&g_state_lock);
@@ -1356,8 +1305,7 @@ static void trace_boot_banner(const PilotApi *api)
     if (api->memory_read && base != 0u &&
         api->memory_read(base + g_shutter_set_off, sh, sizeof(sh)) == PILOT_STATUS_OK)
         shname = (rd_u32_le(sh, 0u) == SHUTTER_ELECTRONIC) ? "electronic" : "mechanical";
-    snprintf(line, sizeof(line), "[BOOT_SHUTTER] now=%s restore_pending=%d orig=%u",
-             shname, g_shutter_changed, (unsigned)g_shutter_orig);
+    snprintf(line, sizeof(line), "[BOOT_SHUTTER] now=%s", shname);
     trace_emit(api, line);
 }
 
@@ -1565,8 +1513,13 @@ static void cfg_set_defaults(struct stage4_config *c)
 {
     c->pre_time_idx = 3;   /* 0.5s */
     c->trigger_idx = 0;    /* Half-Press(S1) */
-    c->limit_mode_idx = 0; /* Count(Safe 5f) */
+    c->limit_mode_idx = LIMIT_COUNT_5;
     c->headroom_idx = 0;   /* Safe (6 slots) */
+    c->photo_key_idx = 0;
+    c->memory_saved = 0;
+    c->memory_armed = 0;
+    c->fn_slots = 0;
+    c->normal_armed = 0;
 }
 
 static int parse_json_int_key(const char *json, const char *key, int32_t *out)
@@ -1578,8 +1531,10 @@ static int parse_json_int_key(const char *json, const char *key, int32_t *out)
     if (!p)
         return 0;
     p += strlen(key);
-    while (*p == ' ' || *p == '\t' || *p == ':' || *p == '\r' || *p == '\n')
-        ++p;
+    p += strspn(p, " \t\r\n");
+    if (*p++ != ':')
+        return 0;
+    p += strspn(p, " \t\r\n");
     if (*p == '-') {
         neg = 1;
         ++p;
@@ -1592,31 +1547,61 @@ static int parse_json_int_key(const char *json, const char *key, int32_t *out)
         ++digits;
         ++p;
     }
-    if (digits == 0 || digits > 9)
+    p += strspn(p, " \t\r\n");
+    if (digits == 0 || digits > 9 || (*p != ',' && *p != '}'))
         return 0;
     *out = (int32_t)(neg ? -val : val);
     return 1;
 }
 
-static void cfg_save_locked(const PilotApi *api, const struct stage4_config *c)
+static int cfg_save_locked(const PilotApi *api, const struct stage4_config *c)
 {
-    char buf[288];
+    char buf[320];
     if (!api || !api->file || !api->file->write)
-        return;
+        return 0;
     snprintf(buf, sizeof(buf),
              "{\n"
              "  \"schema\": 4,\n"
              "  \"pre_time_idx\": %d,\n"
              "  \"trigger_idx\": %d,\n"
              "  \"limit_mode_idx\": %d,\n"
-             "  \"headroom_idx\": %d\n"
+             "  \"headroom_idx\": %d,\n"
+             "  \"photo_key_idx\": %d,\n"
+             "  \"memory_saved\": %u,\n"
+             "  \"memory_armed\": %u,\n"
+             "  \"fn_slots\": %u,\n"
+             "  \"normal_armed\": %d\n"
              "}\n",
              (int)c->pre_time_idx,
              (int)c->trigger_idx,
              (int)c->limit_mode_idx,
-             (int)c->headroom_idx);
-    if (api->file->write(api->file, CONFIG_FILE_NAME, buf) != PILOT_STATUS_OK)
-        ++g_err_count;
+             (int)c->headroom_idx, (int)c->photo_key_idx,
+             (unsigned)c->memory_saved, (unsigned)c->memory_armed,
+             (unsigned)c->fn_slots, c->normal_armed);
+    if (api->file->write(api->file, CONFIG_FILE_NAME, buf) == PILOT_STATUS_OK)
+        return 1;
+    ++g_err_count;
+    return 0;
+}
+
+/* The permission to arm at boot must be the final field in a complete file.
+ * Older files, torn writes, and other values all leave the camera disarmed. */
+static int cfg_saved_normal_armed(const char *buf)
+{
+    static const char key[] = "\"normal_armed\"";
+    static const char whitespace[] = " \t\r\n";
+    const char *p = strstr(buf, key);
+    if (!p)
+        return 0;
+    p += sizeof(key) - 1u;
+    p += strspn(p, whitespace);
+    if (*p++ != ':')
+        return 0;
+    p += strspn(p, whitespace);
+    if (*p++ != '1')
+        return 0;
+    p += strspn(p, whitespace);
+    return *p == '}' && p[1 + strspn(p + 1, whitespace)] == '\0';
 }
 
 static void cfg_load_or_default(const PilotApi *api)
@@ -1625,12 +1610,17 @@ static void cfg_load_or_default(const PilotApi *api)
     struct stage4_config loaded;
     int32_t schema = 0;
     int ok = 0;
+    PilotStatus read_status = PILOT_STATUS_UNSUPPORTED;
 
     cfg_set_defaults(&loaded);
     if (api && api->file && api->file->read) {
         memset(buf, 0, sizeof(buf));
-        PilotStatus rc = api->file->read(api->file, CONFIG_FILE_NAME, buf, sizeof(buf) - 1u);
-        if (rc == PILOT_STATUS_OK && buf[0] != '\0') {
+        read_status = api->file->read(api->file, CONFIG_FILE_NAME, buf, sizeof(buf) - 1u);
+        const char *start = buf + strspn(buf, " \t\r\n");
+        size_t end = strlen(start);
+        while (end > 0 && strchr(" \t\r\n", start[end - 1u]))
+            --end;
+        if (read_status == PILOT_STATUS_OK && end > 1u && start[0] == '{' && start[end - 1u] == '}') {
             int32_t t = -1, tr = -1, lm = -1, hr = -1;
             if (parse_json_int_key(buf, "\"schema\"", &schema) &&
                 schema == 4 &&
@@ -1644,8 +1634,24 @@ static void cfg_load_or_default(const PilotApi *api)
                 hr >= 0 && hr < HEADROOM_COUNT) {
                 loaded.pre_time_idx = t;
                 loaded.trigger_idx = tr;
-                loaded.limit_mode_idx = lm;
+                loaded.limit_mode_idx = lm == LIMIT_LEGACY_COUNT_15 ? LIMIT_COUNT_5 : lm;
                 loaded.headroom_idx = hr;
+                int32_t key;
+                if (parse_json_int_key(buf, "\"photo_key_idx\"", &key) &&
+                    key >= 0 && key < PHOTO_KEY_COUNT)
+                    loaded.photo_key_idx = key;
+                int32_t saved, armed;
+                if (parse_json_int_key(buf, "\"memory_saved\"", &saved) &&
+                    parse_json_int_key(buf, "\"memory_armed\"", &armed) &&
+                    saved >= 0 && saved < 8 && armed >= 0 && (armed & ~saved) == 0) {
+                    loaded.memory_saved = (uint32_t)saved;
+                    loaded.memory_armed = (uint32_t)armed;
+                }
+                int32_t fn_slots;
+                if (parse_json_int_key(buf, "\"fn_slots\"", &fn_slots) &&
+                    fn_slots >= 0 && fn_slots < (1 << PILOT_UI_NATIVE_FN_COUNT))
+                    loaded.fn_slots = (uint32_t)fn_slots;
+                loaded.normal_armed = cfg_saved_normal_armed(buf);
                 ok = 1;
             }
         }
@@ -1653,7 +1659,7 @@ static void cfg_load_or_default(const PilotApi *api)
 
     pthread_mutex_lock(&g_state_lock);
     g_cfg = loaded;
-    if (!ok)
+    if (read_status == PILOT_STATUS_NOT_FOUND)
         cfg_save_locked(api, &g_cfg);
     pthread_mutex_unlock(&g_state_lock);
 
@@ -1666,7 +1672,9 @@ static void cfg_load_or_default(const PilotApi *api)
                  kHeadroomChoices[loaded.headroom_idx]);
         log_event("INFO", "CFG_LOADED", msg);
     } else {
-        log_event("WARN", "CFG_FALLBACK_DEFAULT", "init/reset config.json -> 0.5s / S1 / Count(Safe 5f) / Safe(6); boot armed=OFF");
+        log_event("WARN", "CFG_FALLBACK_DEFAULT", read_status == PILOT_STATUS_NOT_FOUND
+                  ? "new config defaults; boot armed=OFF"
+                  : "config unreadable or incomplete; using disarmed defaults in RAM");
     }
 }
 
@@ -1707,18 +1715,12 @@ static void compute_target_gf(int arm, const struct stage4_config *c, uint8_t ou
     }
     out[0] = 0x10u; /* bit4 enables fn_b1b378 -> kind=2 */
     out[1] = kTriggerMaskG_F1[c->trigger_idx];
-    if (c->limit_mode_idx == 0) {
-        out[2] = 0x00u;
-        out[3] = 5u;
-    } else if (c->limit_mode_idx == 1) {
-        out[2] = 0x00u;
-        out[3] = 10u;
-    } else if (c->limit_mode_idx == 2) {
-        out[2] = 0x00u;
-        out[3] = 15u;
-    } else {
+    if (c->limit_mode_idx == LIMIT_TIME) {
         out[2] = 0x01u;
         out[3] = kPreTimeTicks10ms[c->pre_time_idx];
+    } else {
+        out[2] = 0x00u;
+        out[3] = c->limit_mode_idx == LIMIT_COUNT_10 ? 10u : 5u;
     }
 }
 
@@ -1898,7 +1900,7 @@ static int __attribute__((unused)) patch_checked(const PilotApi *api, uint64_t a
 static int fix_sites_install(const PilotApi *api, uint32_t init_lamp_cnt,
                              uint32_t init_raw_u_base, char *out, size_t cap)
 {
-    uint8_t tail[128];
+    uint8_t tail[128], check[128];
     memset(tail, 0, sizeof(tail));
     wr_u32_le(tail, 0u, init_lamp_cnt);
     wr_u32_le(tail, 4u, init_raw_u_base);
@@ -1907,8 +1909,10 @@ static int fix_sites_install(const PilotApi *api, uint32_t init_lamp_cnt,
         return 0;
     }
     /* Initialize state tail: +0x00 lamp_filtered_cnt, +0x04 raw_u_base. */
-    if (api->cp_mem->write(CP_VA_TAIL, tail, sizeof(tail)) != PILOT_STATUS_OK) {
-        snprintf(out, cap, "state tail init failed");
+    if (api->cp_mem->write(CP_VA_TAIL, tail, sizeof(tail)) != PILOT_STATUS_OK ||
+        api->cp_mem->read(CP_VA_TAIL, check, sizeof(check)) != PILOT_STATUS_OK ||
+        memcmp(tail, check, sizeof(tail)) != 0) {
+        snprintf(out, cap, "state tail init not confirmed");
         return 0;
     }
     snprintf(out, cap, "state tail init (raw_u_base=%u, stock 0x1007 active)",
@@ -1943,6 +1947,8 @@ static int inspect_hook_sites(const PilotApi *api, uint32_t *mask_out)
     return 0;
 }
 
+#include "pilot_precapture_backup.inc"
+
 /* --- Helper: rollback a bitmask of hook sites in strict reverse order (3 -> 2 -> 1 -> 0) --- */
 static int rollback_hook_sites(const PilotApi *api, uint32_t armed_mask)
 {
@@ -1963,6 +1969,24 @@ static int rollback_hook_sites(const PilotApi *api, uint32_t armed_mask)
         }
     }
     return all_ok;
+}
+
+static int restore_partial_hook_deploy(const PilotApi *api, uint32_t original_mask)
+{
+    uint32_t mask = 0u;
+    int known = inspect_hook_sites(api, &mask) == 0;
+    if (known) {
+        (void)rollback_hook_sites(api, mask & ~original_mask);
+        known = inspect_hook_sites(api, &mask) == 0;
+    }
+    const int restored = known && mask == original_mask;
+    pthread_mutex_lock(&g_state_lock);
+    g_hook_mask = known ? mask : CP_HOOK_ALL_MASK;
+    g_hooks_installed = g_hook_mask != 0u;
+    if (!restored)
+        g_safety_locked = 1;
+    pthread_mutex_unlock(&g_state_lock);
+    return restored;
 }
 
 /* --- Stage A..C: Ensure Stage 4 CP RAM hooks are cleanly deployed & armed --- */
@@ -2136,9 +2160,9 @@ static int ensure_cp_hooks_armed(const PilotApi *api, const struct stage4_config
                                             kCpHookSites[i].patch,
                                             4u);
         if (rc != PILOT_STATUS_OK) {
-            snprintf(err_out, err_cap, "hook %s failed rc=%d (rolled back)",
-                     kCpHookSites[i].name, (int)rc);
-            (void)rollback_hook_sites(api, newly_armed);
+            const int restored = restore_partial_hook_deploy(api, cur_mask);
+            snprintf(err_out, err_cap, "hook %s failed rc=%d; %s",
+                     kCpHookSites[i].name, (int)rc, restored ? "restored" : "unconfirmed");
             return 0;
         }
         newly_armed |= (1u << i);
@@ -2148,7 +2172,7 @@ static int ensure_cp_hooks_armed(const PilotApi *api, const struct stage4_config
     uint32_t after_mask = 0u;
     if (inspect_hook_sites(api, &after_mask) != 0 || after_mask != CP_HOOK_ALL_MASK) {
         snprintf(err_out, err_cap, "post-arm hook mask mismatch (0x%x)", (unsigned)after_mask);
-        (void)rollback_hook_sites(api, newly_armed);
+        (void)restore_partial_hook_deploy(api, cur_mask);
         return 0;
     }
 
@@ -2168,11 +2192,18 @@ static int ensure_cp_hooks_armed(const PilotApi *api, const struct stage4_config
 }
 
 /* --- Guarded Stage 4 Arm / Disarm Controller --- */
-static int apply_cp_precap_state_impl(int want_arm, const struct stage4_config *cfg_in,
-                                      char *toast_out, size_t toast_cap)
+static int native_photo_dial(const PilotApi *api, uintptr_t base);
+static int memory_recall_ap_is_idle(const PilotApi *api, uintptr_t base, int slot);
+static int memory_startup_icon_ready(int dial);
+static int memory_recall_is_idle(const PilotApi *api, uintptr_t base, int slot);
+
+static int apply_cp_precap_state_impl(int want_arm, int restore_mechanical,
+                                      const struct stage4_config *cfg_in,
+                                      char *toast_out, size_t toast_cap, int recall_dial,
+                                      const uint8_t *expected_gate)
 {
     const PilotApi *api;
-    const struct precap_i18n *t = ui_str();
+    const struct precap_i18n *t;
     int safe_stop, locked, ready, uipc_ok;
 
     pthread_mutex_lock(&g_state_lock);
@@ -2181,6 +2212,7 @@ static int apply_cp_precap_state_impl(int want_arm, const struct stage4_config *
     locked = g_safety_locked;
     ready = g_safety_ready;
     uipc_ok = g_uipc_v4_ok;
+    t = ui_str();
     pthread_mutex_unlock(&g_state_lock);
 
     if (safe_stop) {
@@ -2215,9 +2247,6 @@ static int apply_cp_precap_state_impl(int want_arm, const struct stage4_config *
         sbase = g_appfw_base;
         pthread_mutex_unlock(&g_state_lock);
 
-        /* Give the body its shutter type back as part of turning pre-capture
-         * off, so the operator is not left in e-shutter by accident. */
-        shutter_restore(api, sbase, "disarm");
         (void)api->cp_mem->read(CP_VA_G_F0, before, sizeof(before));
         PilotStatus w_rc = api->cp_mem->write(CP_VA_G_F0, kZero4, sizeof(kZero4));
         PilotStatus v_rc = (w_rc == PILOT_STATUS_OK)
@@ -2231,8 +2260,11 @@ static int apply_cp_precap_state_impl(int want_arm, const struct stage4_config *
         }
         pthread_mutex_lock(&g_state_lock);
         g_precap_armed = 0;
+        g_precap_gate_lost = 0;
+        g_menu_options[0].value = 0;
         memset(g_last_gf, 0, sizeof(g_last_gf));
         pthread_mutex_unlock(&g_state_lock);
+        g_precap_cp_restart_pending = 0;
         g_reconcile_idle_ticks = 0u;
         g_reconcile_last_u = 0u;
         {
@@ -2322,6 +2354,14 @@ static int apply_cp_precap_state_impl(int want_arm, const struct stage4_config *
                           "pipeline still busy after disarm: hooks kept for drain");
             }
         }
+        int restored_shutter = 1;
+        if (restore_mechanical) {
+            g_shutter_restore_pending = 1;
+            restored_shutter = shutter_restore_when_idle(api, sbase);
+        } else {
+            g_shutter_owned_dial = -1;
+            g_shutter_restore_pending = 0;
+        }
         /* Tell the operator, once, whether this session left the content
          * registration unfinished.
          *
@@ -2379,70 +2419,24 @@ static int apply_cp_precap_state_impl(int want_arm, const struct stage4_config *
                 return 1;
             }
         }
-        if (restored_stock)
+        if (restored_shutter <= 0)
+            snprintf(toast_out, toast_cap, "%s", restored_shutter == 0
+                     ? t->toast_shutter_restore_pending : t->toast_shutter_restore_failed);
+        else if (restored_stock)
             snprintf(toast_out, toast_cap, "%s", t->toast_off_stock);
         else
             snprintf(toast_out, toast_cap, "%s", t->toast_off_drain);
         return 1;
     }
 
-    /* Pre-capture only works on the electronic shutter, and the body still lets
-     * the mode be armed with the mechanical one selected. Writing the property
-     * does not stick (see the note above the shutter block), so refuse instead of
-     * arming something that cannot work, and say what to change. */
-    {
-        uintptr_t base;
-        pthread_mutex_lock(&g_state_lock);
-        base = g_appfw_base;
-        pthread_mutex_unlock(&g_state_lock);
-        char sh[160];
-        const int sh_state = shutter_read_state(api, base, sh, sizeof(sh));
-        log_event("INFO", "SHUTTER_ON_ARM", sh);
-        trace_emit(api, sh);
-        if (sh_state == 0) {
-            log_event("WARN", "SHUTTER_MECHANICAL_REFUSED",
-                      "mechanical shutter selected; pre-capture needs electronic");
-            snprintf(toast_out, toast_cap, "%s", t->toast_need_eshutter);
-            return 0;
-        }
-    }
-
-    /* v4.2.1 gate: honor the Sony-native timeshift prohibition flag (AP 0x1B3D,
-     * appFw .bss 0x08D9BCF0, live-verified 0 in e-shutter stills by the Stage-1
-     * RO probe). When the AP marks timeshift prohibited for the current shooting
-     * mode (e.g. mechanical shutter), refuse to arm instead of fighting it.
-     * If the AP base/property cannot be read, arm as before (gate is additive). */
-    {
-        uint32_t prohib_val = 0u;
-        int prohib_read = 0;
-        uintptr_t base;
-        pthread_mutex_lock(&g_state_lock);
-        base = g_appfw_base;
-        pthread_mutex_unlock(&g_state_lock);
-        if (api->memory_read && base != 0u) {
-            uint8_t pb[4] = { 0, 0, 0, 0 };
-            if (api->memory_read(base + AP_BSS_PROHIBITED, pb, sizeof(pb)) == PILOT_STATUS_OK) {
-                prohib_val = rd_u32_le(pb, 0u);
-                prohib_read = 1;
-            }
-        }
-        {
-            uint8_t capb[4] = { 0, 0, 0, 0 };
-            uint32_t cap_now = 0u;
-            if (api->cp_mem->read(CP_VA_CTX_CAP_MODE, capb, sizeof(capb)) == PILOT_STATUS_OK)
-                cap_now = rd_u32_le(capb, 0u);
-            char gm[112];
-            snprintf(gm, sizeof(gm), "cap=0x%x 1b3d=%s%u",
-                     (unsigned)cap_now, prohib_read ? "" : "unread,", (unsigned)prohib_val);
-            log_event("INFO", "ARM_GATE", gm);
-        }
-        if (prohib_read && prohib_val != 0u) {
-            log_event("WARN", "AP_PROHIBITED_REFUSED",
-                      "timeshift_prohibited(0x1B3D) set -> arm refused (switch to E-shutter)");
-            snprintf(toast_out, toast_cap, "%s", t->toast_mode_prohibited);
-            return 0;
-        }
-    }
+    uintptr_t arm_base;
+    pthread_mutex_lock(&g_state_lock);
+    arm_base = g_appfw_base;
+    const int was_armed = g_precap_armed;
+    const int was_hooks_installed = g_hooks_installed;
+    pthread_mutex_unlock(&g_state_lock);
+    if (recall_dial >= 0 && !memory_recall_ap_is_idle(api, arm_base, recall_dial))
+        return 0;
 
     /* Pre-check before arming (R4): ensure TimeshiftQueueController AND RAW pipeline are idle
      * (ctrl.st==0 && ctrl.q==0 && pool.active_ref==0) so no capture frame is mid-flight! */
@@ -2474,12 +2468,60 @@ static int apply_cp_precap_state_impl(int want_arm, const struct stage4_config *
      * buffers are both idle (e.g. normal RAW shots taken before arming, or re-arming
      * between batches). When AP is still writing, preserve existing raw_u_base on
      * re-arm or start at 0 on fresh arm so live RAW headroom stays protected. */
-    int was_hooks_installed = 0;
-    uintptr_t arm_base = 0u;
-    pthread_mutex_lock(&g_state_lock);
-    was_hooks_installed = g_hooks_installed;
-    arm_base = g_appfw_base;
-    pthread_mutex_unlock(&g_state_lock);
+    if (recall_dial >= 0 && !memory_recall_is_idle(api, arm_base, recall_dial))
+        return 0;
+
+    const int selected = shutter_read_enum(api, arm_base, g_shutter_set_off);
+    const int actual = shutter_read_enum(api, arm_base, g_shutter_act_off);
+    char shutter_msg[96];
+    snprintf(shutter_msg, sizeof(shutter_msg), "still(0x04BD) set=%d act=%d generic(0x04B2)=%d",
+             selected, actual, shutter_read_enum(api, arm_base, PROP_SHUTTER_TYPE_SET_FALLBACK));
+    log_event("INFO", "SHUTTER_ON_ARM", shutter_msg);
+    if (selected < 0 || actual < 0 ||
+        (selected == SHUTTER_MECHANICAL &&
+         (!ap_check_write_idle(api, arm_base, NULL, NULL) ||
+          !shutter_set_type(api, arm_base, SHUTTER_ELECTRONIC))) ||
+        (selected == SHUTTER_ELECTRONIC && actual != SHUTTER_ELECTRONIC)) {
+        snprintf(toast_out, toast_cap, "%s", t->toast_need_eshutter);
+        return 0;
+    }
+
+    /* v4.2.1 gate: honor the Sony-native timeshift prohibition flag (AP 0x1B3D,
+     * appFw .bss 0x08D9BCF0, live-verified 0 in e-shutter stills by the Stage-1
+     * RO probe). When the AP marks timeshift prohibited for the current shooting
+     * mode (e.g. mechanical shutter), refuse to arm instead of fighting it.
+     * If the AP base/property cannot be read, arm as before (gate is additive). */
+    {
+        uint32_t prohib_val = 0u;
+        int prohib_read = 0;
+        uintptr_t base;
+        pthread_mutex_lock(&g_state_lock);
+        base = g_appfw_base;
+        pthread_mutex_unlock(&g_state_lock);
+        if (api->memory_read && base != 0u) {
+            uint8_t pb[4] = { 0, 0, 0, 0 };
+            if (api->memory_read(base + AP_BSS_PROHIBITED, pb, sizeof(pb)) == PILOT_STATUS_OK) {
+                prohib_val = rd_u32_le(pb, 0u);
+                prohib_read = 1;
+            }
+        }
+        {
+            uint8_t capb[4] = { 0, 0, 0, 0 };
+            uint32_t cap_now = 0u;
+            if (api->cp_mem->read(CP_VA_CTX_CAP_MODE, capb, sizeof(capb)) == PILOT_STATUS_OK)
+                cap_now = rd_u32_le(capb, 0u);
+            char gm[112];
+            snprintf(gm, sizeof(gm), "cap=0x%x 1b3d=%s%u",
+                     (unsigned)cap_now, prohib_read ? "" : "unread,", (unsigned)prohib_val);
+            log_event("INFO", "ARM_GATE", gm);
+        }
+        if ((prohib_read && prohib_val != 0u) || (recall_dial >= 0 && !prohib_read)) {
+            log_event("WARN", "AP_PROHIBITED_REFUSED",
+                      "timeshift_prohibited(0x1B3D) set -> arm refused (switch to E-shutter)");
+            snprintf(toast_out, toast_cap, "%s", t->toast_mode_prohibited);
+            return 0;
+        }
+    }
 
     const uint32_t p_alloc_arm = rd_u32_le(pool, 0x1Cu);
     const uint32_t p_free_arm  = rd_u32_le(pool, 0x20u);
@@ -2496,6 +2538,15 @@ static int apply_cp_precap_state_impl(int want_arm, const struct stage4_config *
     if (ap_check_write_idle(api, arm_base, NULL, NULL))
         init_raw_u_base = raw_u_arm;
 
+    if (!was_armed) {
+        uint8_t gate[4];
+        if (api->cp_mem->read(CP_VA_G_F0, gate, sizeof(gate)) != PILOT_STATUS_OK ||
+            (gate[0] & 0x10u)) {
+            snprintf(toast_out, toast_cap, "PreCap: gate unavailable");
+            return 0;
+        }
+    }
+
     /* Stages A-C: Ensure Stage 4 CP hooks are armed BEFORE touching G+0xF0..0xF3! */
     uint32_t newly_armed = 0u;
     char hook_err[128];
@@ -2510,10 +2561,51 @@ static int apply_cp_precap_state_impl(int want_arm, const struct stage4_config *
         snprintf(toast_out, toast_cap, t->toast_hook_fail_fmt, hook_err);
         return 0;
     }
+    if (!configure_backup_guard(api, 1)) {
+        if (newly_armed && rollback_hook_sites(api, newly_armed)) {
+            pthread_mutex_lock(&g_state_lock);
+            g_hook_mask &= ~newly_armed;
+            g_hooks_installed = g_hook_mask != 0u;
+            pthread_mutex_unlock(&g_state_lock);
+        }
+        log_event("WARN", "CP_BACKUP_GUARD_FAIL", "could not verify backup copy hooks; pre-capture was not armed");
+        snprintf(toast_out, toast_cap, "PreCap: backup guard");
+        return 0;
+    }
+
+    if (!was_armed || g_precap_cp_restart_pending) {
+        char tail_status[128];
+        if (!fix_sites_install(api, init_lamp_cnt, init_raw_u_base, tail_status, sizeof(tail_status))) {
+            log_event("WARN", "FIX_SITES_ARM_FAIL", tail_status);
+            snprintf(toast_out, toast_cap, "PreCap: RAW state");
+            return 0;
+        }
+        log_event("INFO", "FIX_SITES_ARMED", tail_status);
+    }
 
     /* Stage D: Arm G+0xF0..0xF3 LAST, with readback verify & full rollback on failure */
     uint8_t before[4] = { 0, 0, 0, 0 };
-    (void)api->cp_mem->read(CP_VA_G_F0, before, sizeof(before));
+    if (recall_dial >= 0 && !memory_recall_is_idle(api, arm_base, recall_dial)) {
+        /* The shutter may have been pressed while CP RAM was being prepared.
+         * Leave the installed hooks idle and retry after the shot drains. */
+        return 0;
+    }
+    if (api->cp_mem->read(CP_VA_G_F0, before, sizeof(before)) != PILOT_STATUS_OK ||
+        (!was_armed && (before[0] & 0x10u)) ||
+        (expected_gate && memcmp(before, expected_gate, sizeof(before)) != 0)) {
+        snprintf(toast_out, toast_cap, "PreCap: gate unavailable");
+        return 0;
+    }
+    if (recall_dial >= 0) {
+        uint8_t prohibited[4];
+        if (shutter_read_enum(api, arm_base, g_shutter_set_off) != SHUTTER_ELECTRONIC ||
+            shutter_read_enum(api, arm_base, g_shutter_act_off) != SHUTTER_ELECTRONIC ||
+            api->memory_read(arm_base + AP_BSS_PROHIBITED, prohibited, sizeof(prohibited)) != PILOT_STATUS_OK ||
+            rd_u32_le(prohibited, 0u) != 0u ||
+            (!was_armed && !memory_startup_icon_ready(recall_dial)) ||
+            !memory_recall_ap_is_idle(api, arm_base, recall_dial))
+            return 0;
+    }
 
     uint8_t target[4];
     compute_target_gf(1, cfg_in, target);
@@ -2527,28 +2619,40 @@ static int apply_cp_precap_state_impl(int want_arm, const struct stage4_config *
         memcmp(verify, target, sizeof(target)) != 0) {
         static const uint8_t kZero4[4] = { 0, 0, 0, 0 };
         (void)api->cp_mem->write(CP_VA_G_F0, kZero4, sizeof(kZero4));
-        if (newly_armed != 0u) {
-            (void)rollback_hook_sites(api, newly_armed);
-            pthread_mutex_lock(&g_state_lock);
-            g_hooks_installed = 0;
-            g_hook_mask = 0u;
-            pthread_mutex_unlock(&g_state_lock);
-        }
-        log_event("ERROR", "CP_GF0_WRITE_FAIL", "G_F0 write/verify failed -> rolled back to OFF");
+        const int gate_off = api->cp_mem->read(CP_VA_G_F0, verify, sizeof(verify)) == PILOT_STATUS_OK &&
+                             memcmp(verify, kZero4, sizeof(verify)) == 0;
+        /* A failed reply can follow an effective write. Leave the capture
+         * hooks and backup guards in place until the gate is proven off. */
+        const int rolled_back = gate_off && rollback_hook_sites(api, newly_armed);
         pthread_mutex_lock(&g_state_lock);
+        if (rolled_back) {
+            g_hook_mask &= ~newly_armed;
+            g_hooks_installed = g_hook_mask != 0u;
+        } else {
+            g_safety_locked = 1;
+        }
         g_precap_armed = 0;
         memset(g_last_gf, 0, sizeof(g_last_gf));
         g_menu_options[0].value = 0;
         ++g_err_count;
         pthread_mutex_unlock(&g_state_lock);
-        snprintf(toast_out, toast_cap, "%s", t->toast_write_err_off);
+        log_event("ERROR", "CP_GF0_WRITE_FAIL",
+                  rolled_back ? "gate verified off; rolled back new capture hooks"
+                              : "rollback unconfirmed; capture changes locked");
+        snprintf(toast_out, toast_cap, "%s", rolled_back ? t->toast_write_err_off
+                                                         : "Power off, remove card");
         return 0;
     }
 
     pthread_mutex_lock(&g_state_lock);
     g_precap_armed = 1;
+    g_precap_gate_lost = 0;
+    g_menu_options[0].value = 1;
     memcpy(g_last_gf, verify, sizeof(g_last_gf));
     pthread_mutex_unlock(&g_state_lock);
+    if (!was_armed)
+        g_precap_gate_recovered = 0;
+    g_precap_cp_restart_pending = 0;
 
     {
         char msg[220];
@@ -2561,15 +2665,10 @@ static int apply_cp_precap_state_impl(int want_arm, const struct stage4_config *
     }
 
     ap_view_debug_reset();
-    {
-        char rxmsg[128];
-        if (fix_sites_install(api, init_lamp_cnt, init_raw_u_base, rxmsg, sizeof(rxmsg)))
-            log_event("INFO", "FIX_SITES_ARMED", rxmsg);
-        else
-            log_event("WARN", "FIX_SITES_ARM_FAIL", rxmsg);
+    if (!was_armed) {
+        g_reconcile_idle_ticks = 0u;
+        g_reconcile_last_u = init_raw_u_base;
     }
-    g_reconcile_idle_ticks = 0u;
-    g_reconcile_last_u = init_raw_u_base;
 #ifndef STAGE4_HOST_TEST
     start_raw_reconcile_worker();
 #endif
@@ -2595,23 +2694,85 @@ static int apply_cp_precap_state_impl(int want_arm, const struct stage4_config *
         }
     }
 
-    {
-        int32_t ridx = range_idx_from_cfg(cfg_in);
-        snprintf(toast_out, toast_cap, t->toast_on_fmt,
-                 t->range_choices[ridx],
-                 t->trigger_choices[cfg_in->trigger_idx]);
-    }
+    snprintf(toast_out, toast_cap, "%s", t->toast_on);
     return 1;
 }
 
-static int apply_cp_precap_state(int want_arm, const struct stage4_config *cfg_in,
+static void notify_precap_fn_state(void)
+{
+#ifndef STAGE4_HOST_TEST
+    void (*notify_fn)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, PILOT_UI_NOTIFY_FN_STATE_SYMBOL);
+    if (notify_fn)
+        notify_fn();
+#endif
+}
+
+static int apply_cp_precap_state_for_dial(int want_arm, int manual_toggle,
+                                          const struct stage4_config *cfg_in,
+                                          char *toast_out, size_t toast_cap, int recall_dial,
+                                          const uint8_t *expected_gate)
+{
+    pthread_mutex_lock(&g_cp_lock);
+    pthread_mutex_lock(&g_state_lock);
+    const PilotApi *api = g_api;
+    const uintptr_t base = g_appfw_base;
+    const int armed = g_precap_armed;
+    const int shown_armed = armed && !g_precap_gate_lost;
+    const int disabling = g_disable_requested;
+    pthread_mutex_unlock(&g_state_lock);
+
+    if (want_arm && disabling) {
+        snprintf(toast_out, toast_cap, "Module stopping");
+        pthread_mutex_unlock(&g_cp_lock);
+        return 0;
+    }
+    const int selected = want_arm ? shutter_read_enum(api, base, g_shutter_set_off) : -1;
+    const int original_dial = want_arm && selected == SHUTTER_MECHANICAL
+        ? native_photo_dial(api, base) : -1;
+    int rc;
+    if (want_arm && armed && selected != SHUTTER_ELECTRONIC) {
+        /* Configuration changes must not switch back after an operator
+         * selected mechanical shutter in the camera's own menu. */
+        rc = 0;
+    } else {
+        rc = apply_cp_precap_state_impl(want_arm, manual_toggle && g_shutter_owned_dial >= 0,
+                                       cfg_in, toast_out, toast_cap,
+                                       recall_dial, expected_gate);
+    }
+    pthread_mutex_lock(&g_state_lock);
+    const int safety_locked = g_safety_locked;
+    pthread_mutex_unlock(&g_state_lock);
+    if (want_arm) {
+        if (original_dial >= 0 && !armed && native_photo_dial(api, base) == original_dial &&
+            shutter_read_enum(api, base, g_shutter_set_off) == SHUTTER_ELECTRONIC) {
+            g_shutter_owned_dial = original_dial;
+            /* A later arm gate can reject a successful model switch. */
+            if (!rc && !safety_locked) {
+                g_shutter_restore_pending = 1;
+                (void)shutter_restore_when_idle(api, base);
+            }
+        }
+        if (rc)
+            g_shutter_restore_pending = 0;
+    }
+#ifndef STAGE4_HOST_TEST
+    if (g_shutter_restore_pending)
+        start_raw_reconcile_worker();
+#endif
+    pthread_mutex_lock(&g_state_lock);
+    const int state_changed = shown_armed != (g_precap_armed && !g_precap_gate_lost);
+    pthread_mutex_unlock(&g_state_lock);
+    pthread_mutex_unlock(&g_cp_lock);
+    if (state_changed)
+        notify_precap_fn_state();
+    return rc;
+}
+
+static int apply_cp_precap_state(int want_arm, int manual_toggle,
+                                 const struct stage4_config *cfg_in,
                                  char *toast_out, size_t toast_cap)
 {
-    int rc;
-    pthread_mutex_lock(&g_cp_lock);
-    rc = apply_cp_precap_state_impl(want_arm, cfg_in, toast_out, toast_cap);
-    pthread_mutex_unlock(&g_cp_lock);
-    return rc;
+    return apply_cp_precap_state_for_dial(want_arm, manual_toggle, cfg_in, toast_out, toast_cap, -1, NULL);
 }
 
 /* --- Explicit Unhook CP RAM: Restore 3x4B stock instructions + zero code/state caves --- */
@@ -2717,6 +2878,10 @@ static int unhook_cp_ram_to_stock_impl(char *toast_out, size_t toast_cap)
         snprintf(toast_out, toast_cap, "Unhook: hook restore failed!");
         return 0;
     }
+    if (!configure_backup_guard(api, 0)) {
+        snprintf(toast_out, toast_cap, "Unhook: backup guard restore failed");
+        return 0;
+    }
 
     /* 2. Clear the module's state (including state tail) and restore the stock code slot. */
     if (state_kind == CP_STATE_STAGE4) {
@@ -2810,7 +2975,7 @@ static int unhook_cp_ram_to_stock(char *toast_out, size_t toast_cap)
     return rc;
 }
 
-/* --- Startup Fail-Closed Self-Test (STRICTLY 0 WRITES!) --- */
+/* --- Startup verification and stale gate recovery --- */
 static void run_startup_selftest_impl(const PilotApi *api)
 {
     uintptr_t base = find_appfw_base();
@@ -2819,6 +2984,8 @@ static void run_startup_selftest_impl(const PilotApi *api)
     uint32_t hook_mask = 0;
     int uipc_ok = 0;
     int caves_ok = 0;
+    int capture_blob = 0;
+    int boot_g_read = 0;
     enum cp_state_kind state_kind = CP_STATE_UNAVAILABLE;
     char msg[256];
 
@@ -2827,6 +2994,7 @@ static void run_startup_selftest_impl(const PilotApi *api)
 
     /* Resolve the PLAY-gate read offsets from the firmware's own getters. */
     resolve_play_field_offsets(api, base);
+    resolve_memory_dial(api, base);
 
     if (base && api->memory_read) {
         for (size_t i = 0; i < sizeof(kApAnchors) / sizeof(kApAnchors[0]); ++i) {
@@ -2904,11 +3072,11 @@ static void run_startup_selftest_impl(const PilotApi *api)
         uint8_t cave_code[CP_HOOKS_CODE_SIZE];
         uint8_t cave_data[CP_STATE_TOTAL_BYTES];
         int code_ok = 0, data_ok = 0;
-        if (api->cp_mem->read((uint64_t)CP_HOOKS_CODE_BASE, cave_code, sizeof(cave_code)) == PILOT_STATUS_OK &&
-            (memcmp(cave_code, CP_HOOKS_STOCK_CAVE, sizeof(cave_code)) == 0 ||
-             memcmp(cave_code, CP_HOOKS_A6700_BLOB, sizeof(cave_code)) == 0)) {
-            code_ok = 1;
-        } else {
+        if (api->cp_mem->read((uint64_t)CP_HOOKS_CODE_BASE, cave_code, sizeof(cave_code)) == PILOT_STATUS_OK) {
+            capture_blob = memcmp(cave_code, CP_HOOKS_A6700_BLOB, sizeof(cave_code)) == 0;
+            code_ok = capture_blob || memcmp(cave_code, CP_HOOKS_STOCK_CAVE, sizeof(cave_code)) == 0;
+        }
+        if (!code_ok) {
             log_event("ERROR", "CP_CODE_CAVE_DIRTY", "0x00551200 contains unexpected bytes (neither stock nor Stage-4 blob)");
         }
         if (api->cp_mem->read((uint64_t)CP_HOOKS_STATE_BASE, cave_data, sizeof(cave_data)) == PILOT_STATUS_OK) {
@@ -2923,7 +3091,7 @@ static void run_startup_selftest_impl(const PilotApi *api)
         }
         caves_ok = (code_ok && data_ok);
 
-        (void)api->cp_mem->read(CP_VA_G_F0, boot_gf, sizeof(boot_gf));
+        boot_g_read = api->cp_mem->read(CP_VA_G_F0, boot_gf, sizeof(boot_gf)) == PILOT_STATUS_OK;
     } else {
         snprintf(msg, sizeof(msg), "CP not ready last_rc=%d", (int)last_rc);
         log_event("ERROR", "CP_NOT_READY", msg);
@@ -2931,7 +3099,30 @@ static void run_startup_selftest_impl(const PilotApi *api)
 
     const uint32_t need_ap = (uint32_t)(sizeof(kApAnchors) / sizeof(kApAnchors[0]));
     const uint32_t need_cp = (uint32_t)(sizeof(kCpCoreAnchors) / sizeof(kCpCoreAnchors[0])) + CP_HOOK_SITE_COUNT;
-    int all_ok = (ap_ok == need_ap && cp_ok == need_cp && uipc_ok && caves_ok);
+    const int capture_known = hook_mask == 0u ||
+        (hook_mask == CP_HOOK_ALL_MASK && capture_blob && state_kind == CP_STATE_STAGE4);
+    int all_ok = ap_ok == need_ap && cp_ok == need_cp && uipc_ok && caves_ok && capture_known && boot_g_read;
+    int boot_g_healed = 0;
+    int boot_g_heal_failed = 0;
+    /* Both a fresh CP and a retained set of our capture hooks start disarmed.
+     * Keep the hooks for outstanding completions in a retained session. */
+    if (all_ok && (boot_gf[0] & 0x10u)) {
+        static const uint8_t zero[4] = {0};
+        uint8_t back[4];
+        boot_g_healed = api->cp_mem->write &&
+            api->cp_mem->write(CP_VA_G_F0, zero, sizeof(zero)) == PILOT_STATUS_OK &&
+            api->cp_mem->read(CP_VA_G_F0, back, sizeof(back)) == PILOT_STATUS_OK &&
+            memcmp(back, zero, sizeof(zero)) == 0;
+        boot_g_heal_failed = !boot_g_healed;
+        all_ok = boot_g_healed;
+        snprintf(msg, sizeof(msg), "boot_G=%02x%02x%02x%02x hooks=0x%x %s",
+                 boot_gf[0], boot_gf[1], boot_gf[2], boot_gf[3], (unsigned)hook_mask,
+                 boot_g_healed ? "cleared and verified" : "could not be cleared");
+        log_event(boot_g_healed ? "WARN" : "ERROR",
+                  boot_g_healed ? "CP_BOOT_G_SELFHEAL" : "CP_BOOT_G_SELFHEAL_FAIL", msg);
+        if (boot_g_healed)
+            trace_emit(api, "[BOOT_G] stale G_F0..3 healed to 00000000");
+    }
 
     pthread_mutex_lock(&g_state_lock);
     g_appfw_base = base;
@@ -2942,11 +3133,14 @@ static void run_startup_selftest_impl(const PilotApi *api)
     g_hooks_installed = (hook_mask == CP_HOOK_ALL_MASK) ? 1 : 0;
     g_safety_ready = all_ok ? 1 : 0;
     g_safety_locked = all_ok ? 0 : 1;
-    memcpy(g_last_gf, boot_gf, sizeof(g_last_gf));
+    if (boot_g_healed)
+        memset(g_last_gf, 0, sizeof(g_last_gf));
+    else
+        memcpy(g_last_gf, boot_gf, sizeof(g_last_gf));
     pthread_mutex_unlock(&g_state_lock);
 
     /* Refresh menu labels/guides now that appFw base and g_lang_off are resolved. */
-    apply_ui_language(current_ui_lang());
+    apply_ui_language(camera_ui_language());
     const struct precap_i18n *t = ui_str();
 
     if (all_ok) {
@@ -2978,48 +3172,12 @@ static void run_startup_selftest_impl(const PilotApi *api)
             }
         }
 
-        int boot_g_healed = 0;
-        int boot_g_heal_failed = 0;
-        if (hook_mask == 0u &&
-            (boot_gf[0] != 0u || boot_gf[1] != 0u || boot_gf[2] != 0u || boot_gf[3] != 0u)) {
-            static const uint8_t z4[4] = { 0u, 0u, 0u, 0u };
-            uint8_t rb[4] = { 0u, 0u, 0u, 0u };
-            char gm[128];
-            int healed = 0;
-            if (api->cp_mem && api->cp_mem->write && api->cp_mem->read) {
-                PilotStatus w_rc = api->cp_mem->write(CP_VA_G_F0, z4, sizeof(z4));
-                PilotStatus r_rc = api->cp_mem->read(CP_VA_G_F0, rb, sizeof(rb));
-                if (w_rc == PILOT_STATUS_OK && r_rc == PILOT_STATUS_OK &&
-                    memcmp(rb, z4, sizeof(z4)) == 0) {
-                    healed = 1;
-                }
-            }
-            if (healed) {
-                pthread_mutex_lock(&g_state_lock);
-                memset(g_last_gf, 0, sizeof(g_last_gf));
-                pthread_mutex_unlock(&g_state_lock);
-                snprintf(gm, sizeof(gm),
-                         "stale boot_G=%02x%02x%02x%02x with hooks=0x0 healed to 00000000",
-                         boot_gf[0], boot_gf[1], boot_gf[2], boot_gf[3]);
-                log_event("WARN", "CP_BOOT_G_SELFHEAL", gm);
-                trace_emit(api, "[BOOT_G] stale G_F0..3 healed to 00000000");
-                boot_g_healed = 1;
-            } else {
-                snprintf(gm, sizeof(gm),
-                         "failed to clear stale boot_G=%02x%02x%02x%02x (rb=%02x%02x%02x%02x)",
-                         boot_gf[0], boot_gf[1], boot_gf[2], boot_gf[3],
-                         rb[0], rb[1], rb[2], rb[3]);
-                log_event("ERROR", "CP_BOOT_G_SELFHEAL_FAIL", gm);
-                boot_g_heal_failed = 1;
-            }
-        }
-
-        if (boot_g_heal_failed)
-            ui_toast(t->toast_heal_fail, 5000u);
-        else if (boot_g_healed)
+        if (boot_g_healed)
             ui_toast(t->toast_ready_healed, 4500u);
         else
             ui_toast(t->toast_ready_off, 3500u);
+    } else if (boot_g_heal_failed) {
+        ui_toast(t->toast_heal_fail, 5000u);
     } else if (ap_ok == need_ap && cp_ok == need_cp && !uipc_ok) {
         log_event("WARN", "SAFETY_LOCK_NO_CP_BASE", "AP/CP anchors OK but CP UIPC v4 base absent -> LOCKED");
         ui_toast(t->toast_need_cp_base_boot, 5000u);
@@ -4630,6 +4788,11 @@ static void *collect_worker(void *unused)
 /* Reconcile CP raw_u_base (0x01ABD944) once CP capture pipeline and AP SD write
  * buffers are both stably idle. Works identically whether Collect Mode is ON or OFF.
  * Returns: 1=updated raw_u_base, 0=no-op (busy/unchanged/stabilizing), -1=stop worker. */
+static int memory_slot_for_dial(int dial);
+static int remember_manual_precap(int dial, int armed);
+static void memory_observe_shutter_change(void);
+static int save_memory_changes(void);
+
 static int raw_reconcile_step(const PilotApi *api)
 {
     int rc = 0;
@@ -4639,6 +4802,7 @@ static int raw_reconcile_step(const PilotApi *api)
     uintptr_t base;
     pthread_mutex_lock(&g_state_lock);
     armed      = g_precap_armed;
+    const int gate_lost = g_precap_gate_lost;
     hooks_inst = g_hooks_installed;
     safe_stop  = g_safe_stop;
     locked     = g_safety_locked;
@@ -4646,13 +4810,26 @@ static int raw_reconcile_step(const PilotApi *api)
     base       = g_appfw_base;
     pthread_mutex_unlock(&g_state_lock);
 
-    if (!armed || safe_stop || locked || !uipc_ok ||
+    if (safe_stop || locked || !uipc_ok ||
         !api || !api->cp_mem || !api->cp_mem->read || !api->cp_mem->write) {
         g_reconcile_idle_ticks = 0u;
         rc = -1;
         goto out;
     }
-    if (!hooks_inst) {
+    if (!armed) {
+        rc = g_shutter_restore_pending && shutter_restore_when_idle(api, base) == 0 ? 0 : -1;
+        goto out;
+    }
+    if (shutter_read_enum(api, base, g_shutter_set_off) == SHUTTER_MECHANICAL) {
+        char toast[160];
+        memory_observe_shutter_change();
+        if (apply_cp_precap_state(0, 0, NULL, toast, sizeof(toast))) {
+            log_event("INFO", "PRECAP_SHUTTER_CHANGED", "native shutter stopped capture; stored intent retained");
+            rc = -1;
+        }
+        goto out;
+    }
+    if (!hooks_inst || gate_lost) {
         g_reconcile_idle_ticks = 0u;
         goto out;
     }
@@ -4743,14 +4920,18 @@ static void *raw_reconcile_worker(void *unused)
         pthread_mutex_unlock(&g_state_lock);
 
         if (raw_reconcile_step(api) < 0) {
+            pthread_mutex_lock(&g_cp_lock);
             pthread_mutex_lock(&g_state_lock);
-            if (g_precap_armed && !g_safe_stop && !g_safety_locked) {
+            if ((g_precap_armed || g_shutter_restore_pending) &&
+                !g_safe_stop && !g_safety_locked && g_uipc_v4_ok) {
                 pthread_mutex_unlock(&g_state_lock);
+                pthread_mutex_unlock(&g_cp_lock);
                 sleep_ms(RAW_RECONCILE_POLL_MS);
                 continue;
             }
             g_reconcile_running = 0;
             pthread_mutex_unlock(&g_state_lock);
+            pthread_mutex_unlock(&g_cp_lock);
             break;
         }
         sleep_ms(RAW_RECONCILE_POLL_MS);
@@ -4761,7 +4942,8 @@ static void *raw_reconcile_worker(void *unused)
 static void start_raw_reconcile_worker(void)
 {
     pthread_mutex_lock(&g_state_lock);
-    if (g_reconcile_running || !g_precap_armed || g_safe_stop || g_safety_locked) {
+    if (g_reconcile_running || (!g_precap_armed && !g_shutter_restore_pending) ||
+        g_safe_stop || g_safety_locked) {
         pthread_mutex_unlock(&g_state_lock);
         return;
     }
@@ -4787,53 +4969,219 @@ static void start_raw_reconcile_worker(void)
 }
 
 /* --- Menu callbacks --- */
-static void on_precap_toggle(PilotUiOption *opt, void *user)
+/* Both input routes meet here so each checks the current arm state under the
+ * same lock and uses the same shutter transaction and CP safety checks. */
+static void apply_user_precap(int requested)
 {
-    (void)user;
-    if (!opt)
-        return;
-    int want_arm = (opt->value != 0) ? 1 : 0;
     struct stage4_config cfg_snap;
-    char toast[160];
-
+    char toast[160] = { 0 };
+    pthread_mutex_lock(&g_cp_lock);
     pthread_mutex_lock(&g_state_lock);
+    if (g_disable_requested) {
+        g_menu_options[0].value = g_precap_armed && !g_precap_gate_lost;
+        pthread_mutex_unlock(&g_state_lock);
+        pthread_mutex_unlock(&g_cp_lock);
+        return;
+    }
+    const int want_arm = requested < 0 ? !(g_precap_armed && !g_precap_gate_lost) : requested;
+    const int dial = native_photo_dial(g_api, g_appfw_base);
     cfg_snap = g_cfg;
     pthread_mutex_unlock(&g_state_lock);
 
-    if (!apply_cp_precap_state(want_arm, &cfg_snap, toast, sizeof(toast))) {
-        pthread_mutex_lock(&g_state_lock);
-        opt->value = g_precap_armed;
-        pthread_mutex_unlock(&g_state_lock);
-        /* Arming may already have switched the shutter type before a later gate
-         * refused. Leaving it switched would change a user setting for a mode
-         * that never turned on, so put it back here, covering every refusal
-         * path in one place. */
-        if (want_arm) {
-            const PilotApi *api;
-            uintptr_t sbase;
-            pthread_mutex_lock(&g_state_lock);
-            api = g_api;
-            sbase = g_appfw_base;
-            pthread_mutex_unlock(&g_state_lock);
-            shutter_restore(api, sbase, "arm-refused");
-        }
-    }
+    const int save = apply_cp_precap_state(want_arm, 1, &cfg_snap, toast, sizeof(toast)) &&
+        remember_manual_precap(dial, want_arm);
+
+    pthread_mutex_lock(&g_state_lock);
+    g_menu_options[0].value = g_precap_armed && !g_precap_gate_lost;
+    pthread_mutex_unlock(&g_state_lock);
+    pthread_mutex_unlock(&g_cp_lock);
     ui_toast(toast, 3500u);
+    if (save)
+        (void)save_memory_changes();
 }
+
+static void on_precap_toggle(PilotUiOption *opt, void *user)
+{
+    (void)user;
+    if (opt)
+        apply_user_precap(opt->value != 0);
+}
+
+static void *photo_key_worker(void *unused)
+{
+    (void)unused;
+    apply_user_precap(-1);
+    pthread_mutex_lock(&g_state_lock);
+    g_photo_key_running = 0;
+    pthread_mutex_unlock(&g_state_lock);
+    return NULL;
+}
+
+/* Run firmware setting transactions from a worker, never the input queue. */
+static int on_precap_photo_key(void)
+{
+    pthread_mutex_lock(&g_state_lock);
+    if (g_safe_stop || g_disable_requested || !g_safety_ready || g_safety_locked || !g_uipc_v4_ok) {
+        pthread_mutex_unlock(&g_state_lock);
+        return 0;
+    }
+    if (g_photo_key_running) {
+        pthread_mutex_unlock(&g_state_lock);
+        return 1;
+    }
+    g_photo_key_running = 1;
+    pthread_mutex_unlock(&g_state_lock);
+#ifdef STAGE4_HOST_TEST
+    (void)photo_key_worker(NULL);
+#else
+    pthread_t tid;
+    if (pthread_create(&tid, NULL, photo_key_worker, NULL) != 0) {
+        pthread_mutex_lock(&g_state_lock);
+        g_photo_key_running = 0;
+        pthread_mutex_unlock(&g_state_lock);
+        return 0;
+    }
+    (void)pthread_detach(tid);
+#endif
+    return 1;
+}
+
+static PilotStatus assign_photo_key(int32_t index)
+{
+    static const uint32_t codes[PHOTO_KEY_COUNT] = {
+        0, PILOT_UI_PHOTO_KEY_C1, PILOT_UI_PHOTO_KEY_C2, PILOT_UI_PHOTO_KEY_C3,
+    };
+#ifdef STAGE4_HOST_TEST
+    extern PilotStatus host_test_assign_photo_key(uint32_t, PilotUiPhotoKeyFn);
+    return host_test_assign_photo_key(codes[index], on_precap_photo_key);
+#else
+    PilotUiSetPhotoKeyFn assign = (PilotUiSetPhotoKeyFn)dlsym(RTLD_DEFAULT, PILOT_UI_SET_PHOTO_KEY_SYMBOL);
+    return assign ? assign(codes[index], on_precap_photo_key) : PILOT_STATUS_UNSUPPORTED;
+#endif
+}
+
+static PilotStatus set_photo_key_index(int32_t key)
+{
+    if (key < 0 || key >= PHOTO_KEY_COUNT)
+        return PILOT_STATUS_INVALID_ARGUMENT;
+    pthread_mutex_lock(&g_state_lock);
+    const int stopping = g_disable_requested;
+    const int32_t previous = g_cfg.photo_key_idx;
+    pthread_mutex_unlock(&g_state_lock);
+    if (stopping)
+        return PILOT_STATUS_CONFLICT;
+    if (key == previous)
+        return PILOT_STATUS_OK;
+    const PilotStatus status = assign_photo_key(key);
+    if (status != PILOT_STATUS_OK)
+        return status;
+    pthread_mutex_lock(&g_state_lock);
+    struct stage4_config next = g_cfg;
+    next.photo_key_idx = key;
+    const int disabled = g_disable_requested;
+    const int saved = !disabled && cfg_save_locked(g_api, &next);
+    if (saved) {
+        g_cfg = next;
+    }
+    pthread_mutex_unlock(&g_state_lock);
+    if (saved)
+        return PILOT_STATUS_OK;
+    if (!disabled)
+        (void)assign_photo_key(previous);
+    return PILOT_STATUS_IO;
+}
+
+static int native_shortcut_assigned(uint32_t slot)
+{
+    pthread_mutex_lock(&g_state_lock);
+    const int assigned = !g_disable_requested && (slot < PILOT_UI_NATIVE_FN_COUNT
+        ? (g_cfg.fn_slots & (1u << slot)) != 0u
+        : slot <= PILOT_UI_NATIVE_C3 && g_cfg.photo_key_idx == (int32_t)(slot - PILOT_UI_NATIVE_C1 + 1u));
+    pthread_mutex_unlock(&g_state_lock);
+    return assigned;
+}
+
+static PilotStatus assign_native_shortcut(uint32_t slot, int enabled)
+{
+    if (slot >= PILOT_UI_NATIVE_C1 && slot <= PILOT_UI_NATIVE_C3) {
+        if (!enabled && !native_shortcut_assigned(slot))
+            return PILOT_STATUS_OK;
+        return set_photo_key_index(enabled ? (int32_t)(slot - PILOT_UI_NATIVE_C1 + 1u) : 0);
+    }
+    if (slot >= PILOT_UI_NATIVE_FN_COUNT)
+        return PILOT_STATUS_INVALID_ARGUMENT;
+    pthread_mutex_lock(&g_state_lock);
+    if (g_disable_requested) {
+        pthread_mutex_unlock(&g_state_lock);
+        return PILOT_STATUS_CONFLICT;
+    }
+    struct stage4_config next = g_cfg;
+    const uint32_t bit = 1u << slot;
+    next.fn_slots = enabled ? next.fn_slots | bit : next.fn_slots & ~bit;
+    const int saved = next.fn_slots == g_cfg.fn_slots || cfg_save_locked(g_api, &next);
+    if (saved)
+        g_cfg = next;
+    pthread_mutex_unlock(&g_state_lock);
+    return saved ? PILOT_STATUS_OK : PILOT_STATUS_IO;
+}
+
+#ifndef STAGE4_HOST_TEST
+static int native_shortcut_armed(void)
+{
+    pthread_mutex_lock(&g_state_lock);
+    const int armed = g_precap_armed && !g_precap_gate_lost;
+    pthread_mutex_unlock(&g_state_lock);
+    return armed;
+}
+#endif
+
+static PilotStatus set_native_shortcut_callbacks(int enabled)
+{
+    static const PilotUiNativeShortcuts shortcuts = {
+        native_shortcut_assigned, assign_native_shortcut, on_precap_photo_key,
+    };
+#ifdef STAGE4_HOST_TEST
+    (void)enabled;
+    (void)shortcuts;
+    return PILOT_STATUS_OK;
+#else
+    PilotUiSetNativeShortcutsV2Fn set_v2 = (PilotUiSetNativeShortcutsV2Fn)dlsym(
+        RTLD_DEFAULT, PILOT_UI_SET_NATIVE_SHORTCUTS_V2_SYMBOL);
+    if (set_v2)
+        return set_v2(enabled ? &shortcuts : NULL, native_shortcut_armed);
+    PilotUiSetNativeShortcutsFn set = (PilotUiSetNativeShortcutsFn)dlsym(
+        RTLD_DEFAULT, PILOT_UI_SET_NATIVE_SHORTCUTS_SYMBOL);
+    return set ? set(enabled ? &shortcuts : NULL) : PILOT_STATUS_UNSUPPORTED;
+#endif
+}
+
+#ifdef STAGE4_HOST_TEST
+PilotStatus stage4_test_native_shortcut(uint32_t slot, int enabled)
+{
+    return assign_native_shortcut(slot, enabled);
+}
+#endif
+
+#include "pilot_precapture_memory.inc"
+
 
 static void apply_if_currently_armed(const char *fallback_toast)
 {
     int armed;
     struct stage4_config cfg_snap;
-    char toast[160];
+    char toast[160] = { 0 };
 
+    pthread_mutex_lock(&g_cp_lock);
     pthread_mutex_lock(&g_state_lock);
     armed = g_precap_armed;
     cfg_snap = g_cfg;
     pthread_mutex_unlock(&g_state_lock);
 
+    if (armed)
+        (void)apply_cp_precap_state(1, 0, &cfg_snap, toast, sizeof(toast));
+    pthread_mutex_unlock(&g_cp_lock);
+
     if (armed) {
-        (void)apply_cp_precap_state(1, &cfg_snap, toast, sizeof(toast));
         ui_toast(toast, 3000u);
     } else {
         ui_toast(fallback_toast, 2500u);
@@ -4921,7 +5269,7 @@ static void on_collect_toggle(PilotUiOption *opt, void *user)
 
     pthread_mutex_lock(&g_state_lock);
     api = g_api;
-    safe_stop = g_safe_stop;
+    safe_stop = g_safe_stop || g_disable_requested;
     locked = g_safety_locked;
     ready = g_safety_ready;
     running = g_collect_running;
@@ -4999,101 +5347,95 @@ static void on_collect_toggle(PilotUiOption *opt, void *user)
     }
 }
 
-/* Persist the "we changed the shutter type" record so a reboot can undo it.
- * A tiny separate file, rather than a new config schema version, keeps the
- * existing config format untouched. */
-static void shutter_state_persist(const PilotApi *api, int changed, uint32_t orig)
+static int shutter_read_enum(const PilotApi *api, uintptr_t base, uintptr_t off)
 {
-    if (!api || !api->file || !api->file->write)
-        return;
-    char text[48];
-    snprintf(text, sizeof(text), "changed=%d orig=%u\n", changed ? 1 : 0, (unsigned)orig);
-    if (api->file->write(api->file, SHUTTER_STATE_FILE, text) != PILOT_STATUS_OK)
-        log_event("WARN", "SHUTTER_STATE_IO", "could not persist shutter restore state");
+    uint8_t value[4];
+    if (!api || !api->memory_read || !base ||
+        api->memory_read(base + off, value, sizeof(value)) != PILOT_STATUS_OK)
+        return -1;
+    const uint32_t type = rd_u32_le(value, 0);
+    return type <= SHUTTER_ELECTRONIC ? (int)type : -1;
 }
 
-static void shutter_state_load(const PilotApi *api)
+static int shutter_set_type(const PilotApi *api, uintptr_t base, uint32_t type)
 {
-    if (!api || !api->file || !api->file->read)
-        return;
-    char text[48];
-    memset(text, 0, sizeof(text));
-    if (api->file->read(api->file, SHUTTER_STATE_FILE, text, sizeof(text) - 1u) != PILOT_STATUS_OK)
-        return;
-    int changed = 0;
-    unsigned orig = 0u;
-    /* Hand-rolled: the target glibc is 2.25, and sscanf links against
-     * __isoc23_sscanf on newer toolchains, which that libc does not export. */
-    {
-        const char *p = strstr(text, "changed=");
-        if (!p)
-            return;
-        changed = (p[8] == '1') ? 1 : 0;
-        p = strstr(text, "orig=");
-        if (!p)
-            return;
-        p += 5;
-        while (*p >= '0' && *p <= '9') {
-            orig = orig * 10u + (unsigned)(*p - '0');
-            if (orig > 1000u)
-                return;                     /* not a sane shutter value */
-            ++p;
-        }
-    }
-    if (changed == 1 && orig <= SHUTTER_ELECTRONIC) {
-        g_shutter_changed = 1;
-        g_shutter_orig = (uint32_t)orig;
-    }
-}
-
-/* Read the shutter candidates and report what the body currently has.
- * Returns 1 when the still shutter reads electronic, 0 when mechanical,
- * -1 when it cannot be determined (in which case the caller must not refuse:
- * an unreadable value is not evidence of a mechanical shutter). */
-static int shutter_read_state(const PilotApi *api, uintptr_t base, char *msg, size_t cap)
-{
-    if (!api || !api->memory_read || base == 0u) {
-        snprintf(msg, cap, "shutter: no memory API");
-        return -1;
-    }
-    uint8_t still[4] = { 0 }, generic[4] = { 0 };
-    const int still_ok = api->memory_read(base + g_shutter_set_off, still, sizeof(still)) == PILOT_STATUS_OK;
-    const int generic_ok = api->memory_read(base + PROP_SHUTTER_TYPE_SET_FALLBACK,
-                                            generic, sizeof(generic)) == PILOT_STATUS_OK;
-    snprintf(msg, cap, "still(0x04BD)=%s%u generic(0x04B2)=%s%u",
-             still_ok ? "" : "unread,",
-             still_ok ? (unsigned)rd_u32_le(still, 0u) : 0u,
-             generic_ok ? "" : "unread,",
-             generic_ok ? (unsigned)rd_u32_le(generic, 0u) : 0u);
-    if (!still_ok)
-        return -1;
-    const uint32_t v = rd_u32_le(still, 0u);
-    if (v == SHUTTER_ELECTRONIC)
+    if (shutter_read_enum(api, base, g_shutter_set_off) == (int)type &&
+        shutter_read_enum(api, base, g_shutter_act_off) == (int)type)
         return 1;
-    if (v == SHUTTER_MECHANICAL)
+
+#ifdef STAGE4_HOST_TEST
+    extern int host_test_shutter_request(uint32_t type);
+    if (!host_test_shutter_request(type))
         return 0;
-    /* Any other encoding (an enum this build does not know) must not be read as
-     * "mechanical": refusing on a guess would block a mode that may work. */
-    return -1;
+#else
+    static const uint32_t init_signature[] = {
+        0xf0030021u, 0x913d6021u, 0xf9000001u, 0xd65f03c0u,
+    };
+    static const uint32_t set_signature[] = {
+        0xa9ba7bfdu, 0xd2800022u, 0x910003fdu, 0xf90013f5u,
+    };
+    uint32_t code[4], sequence;
+    if (!api || !api->memory_read || !base ||
+        api->memory_read(base + APPFW_SHUTTER_MODEL_INIT, code, sizeof(code)) != PILOT_STATUS_OK ||
+        memcmp(code, init_signature, sizeof(code)) != 0 ||
+        api->memory_read(base + APPFW_SHUTTER_MODEL_SET, code, sizeof(code)) != PILOT_STATUS_OK ||
+        memcmp(code, set_signature, sizeof(code)) != 0 ||
+        api->memory_read(base + APPFW_SHUTTER_MODEL_SET + 0x38u, &sequence, sizeof(sequence)) !=
+            PILOT_STATUS_OK || sequence != 0x5283e300u) { /* 0x1F18 still-shutter transaction */
+        log_event("WARN", "SHUTTER_SET_UNAVAILABLE", "native model signature mismatch");
+        return 0;
+    }
+    uintptr_t model = 0;
+    void (*init_model)(uintptr_t *) = (void (*)(uintptr_t *))(base + APPFW_SHUTTER_MODEL_INIT);
+    void (*set_type)(uintptr_t *, uint32_t) =
+        (void (*)(uintptr_t *, uint32_t))(base + APPFW_SHUTTER_MODEL_SET);
+    init_model(&model);
+    set_type(&model, type);
+#endif
+
+    int selected = -1, actual = -1;
+    for (unsigned i = 0; i < 12u; ++i) {
+        selected = shutter_read_enum(api, base, g_shutter_set_off);
+        actual = shutter_read_enum(api, base, g_shutter_act_off);
+        if (selected == (int)type && actual == (int)type) {
+            log_event("INFO", "SHUTTER_TYPE_CONFIRMED",
+                      type == SHUTTER_ELECTRONIC ? "electronic" : "mechanical");
+            return 1;
+        }
+        sleep_ms(25u);
+    }
+    char msg[96];
+    snprintf(msg, sizeof(msg), "request=%u set=%d act=%d", (unsigned)type, selected, actual);
+    log_event("WARN", "SHUTTER_SWITCH_FAILED", msg);
+    return 0;
 }
 
-/* The shutter slot is a mirror, not the setting: writing it was shown on device
- * to have no effect on the physical shutter, and the firmware recomputes it
- * anyway. So the restore path no longer writes either -- it only clears any
- * leftover note so a stale file cannot trigger a pointless write at boot.
- * This leaves the module with no AP firmware writes at all. */
-static void shutter_restore(const PilotApi *api, uintptr_t base, const char *why)
+/* Called with g_cp_lock held after admission to pre-capture has stopped. */
+static int shutter_restore_when_idle(const PilotApi *api, uintptr_t base)
 {
-    (void)base;
-    if (!g_shutter_changed)
-        return;
-    char msg[160];
-    snprintf(msg, sizeof(msg),
-             "shutter: restore skipped (%s); slot is a mirror, writes disabled", why);
-    log_event("INFO", "SHUTTER_RESTORE_OBSOLETE", msg);
-    g_shutter_changed = 0;
-    shutter_state_persist(api, 0, 0u);
+    const int dial = native_photo_dial(api, base);
+    if (dial < 0)
+        return 0;
+    if (dial != g_shutter_owned_dial) {
+        /* The newly recalled mode owns its shutter selection. */
+        g_shutter_restore_pending = 0;
+        g_shutter_owned_dial = -1;
+        return 1;
+    }
+    uint8_t ctrl[48], pool[56];
+    if (g_fix.pending || g_fix.deferred ||
+        !ap_check_write_idle(api, base, NULL, NULL) ||
+        api->cp_mem->read(CP_VA_CTRL, ctrl, sizeof(ctrl)) != PILOT_STATUS_OK ||
+        api->cp_mem->read(CP_VA_RAW_POOL_FULL, pool, sizeof(pool)) != PILOT_STATUS_OK ||
+        rd_u32_le(ctrl, 0x1Cu) || rd_u32_le(ctrl, 0x0Cu) || rd_u32_le(pool, 0x2Cu))
+        return 0;
+    if (!shutter_set_type(api, base, SHUTTER_MECHANICAL))
+        return -1;
+    g_shutter_restore_pending = 0;
+    g_shutter_owned_dial = -1;
+    return 1;
 }
+
 #ifdef STAGE4_HOST_TEST
 /* --- Playback-block report (read only; retained for host regression tests) --- */
 static void on_fix_play_action(PilotUiOption *opt, void *user)
@@ -5218,10 +5560,10 @@ static void on_unhook_cp_action(PilotUiOption *opt, void *user)
 
 static PilotUiOption g_menu_options[MENU_OPT_COUNT] = {
     { "Pre-Capture",     PILOT_UI_OPT_BOOL, 0, NULL,                         0,               NULL, on_precap_toggle,  NULL },
-    { "Pre-Shoot Range", PILOT_UI_OPT_ENUM, 0, kI18n[0].range_choices,       PRE_RANGE_COUNT, NULL, on_range_change,   NULL },
-    { "Start Trigger",   PILOT_UI_OPT_ENUM, 0, kI18n[0].trigger_choices,     TRIGGER_COUNT,   NULL, on_trigger_change, NULL },
-    { "RAW Headroom",    PILOT_UI_OPT_ENUM, 1, kI18n[0].headroom_choices,    HEADROOM_COUNT,  NULL, on_headroom_change,NULL },
-    { "Collect Mode",    PILOT_UI_OPT_BOOL, 0, NULL,                         0,               NULL, on_collect_toggle, NULL },
+    { "Range", PILOT_UI_OPT_ENUM, 0, kI18n[0].range_choices,       PRE_RANGE_COUNT, NULL, on_range_change,   NULL },
+    { "Trigger",   PILOT_UI_OPT_ENUM, 0, kI18n[0].trigger_choices,     TRIGGER_COUNT,   NULL, on_trigger_change, NULL },
+    { "RAW Reserve",    PILOT_UI_OPT_ENUM, 1, kI18n[0].headroom_choices,    HEADROOM_COUNT,  NULL, on_headroom_change,NULL },
+    { "Trace",    PILOT_UI_OPT_BOOL, 0, NULL,                         0,               NULL, on_collect_toggle, NULL },
 };
 
 static void *startup_worker(void *unused)
@@ -5229,47 +5571,36 @@ static void *startup_worker(void *unused)
     (void)unused;
     const PilotApi *api;
 
-    sleep_ms(2500u);
-
     pthread_mutex_lock(&g_state_lock);
-    api = g_api;
+    api = g_disable_requested ? NULL : g_api;
     pthread_mutex_unlock(&g_state_lock);
     if (!api)
         return NULL;
 
-    if (api->file && api->file->read) {
-        char ks[16];
-        memset(ks, 0, sizeof(ks));
-        if (api->file->read(api->file, KILL_SWITCH_FILE, ks, sizeof(ks) - 1u) == PILOT_STATUS_OK) {
-            pthread_mutex_lock(&g_state_lock);
-            g_safe_stop = 1;
-            g_safety_locked = 1;
-            pthread_mutex_unlock(&g_state_lock);
-            log_event("WARN", "SAFE_STOP_ACTIVE", "SAFE_STOP file present; module dormant (0 writes)");
-            ui_toast(ui_str()->toast_safe_stop_dormant, 3500u);
-            return NULL;
-        }
+    char ks[16] = {0};
+    const PilotStatus stop = api->file && api->file->read
+        ? api->file->read(api->file, KILL_SWITCH_FILE, ks, sizeof(ks) - 1u)
+        : PILOT_STATUS_UNSUPPORTED;
+    if (stop != PILOT_STATUS_NOT_FOUND) {
+        pthread_mutex_lock(&g_state_lock);
+        g_safe_stop = 1;
+        g_safety_locked = 1;
+        pthread_mutex_unlock(&g_state_lock);
+        log_event("WARN", "SAFE_STOP_ACTIVE", stop == PILOT_STATUS_OK
+                  ? "SAFE_STOP file present; module dormant (0 CP writes)"
+                  : "SAFE_STOP check indeterminate; module dormant (0 CP writes)");
+        ui_toast(ui_str()->toast_safe_stop_dormant, 3500u);
+        return NULL;
     }
 
     run_startup_selftest(api);
 
     /* Environment first, in the same file the operator will send. */
     trace_boot_banner(api);
-
-    /* The module gets no shutdown hook, so a reboot while pre-capture was armed
-     * is handled here: put the shutter type back if we were the one who changed
-     * it. Done only after the self-test, once memory_patch is known usable. */
-    if (api->file && api->file->read && api->memory_patch) {
-        pthread_mutex_lock(&g_state_lock);
-        const int ready = g_safety_ready;
-        const uintptr_t base = g_appfw_base;
-        pthread_mutex_unlock(&g_state_lock);
-        shutter_state_load(api);
-        if (ready && base != 0u && g_shutter_changed)
-            shutter_restore(api, base, "boot");
-        else if (g_shutter_changed)
-            log_event("WARN", "SHUTTER_RESTORE_SKIP", "boot: module not ready, state kept");
-    }
+#ifndef STAGE4_HOST_TEST
+    sleep_ms(2500u);
+    monitor_memory_modes(api);
+#endif
 
     return NULL;
 }
@@ -5288,11 +5619,14 @@ PilotStatus pilot_module_init(const PilotApi *api)
     g_api = api;
     g_started = 1;
     g_safe_stop = 0;
+    g_disable_requested = 0;
     g_safety_ready = 0;
     g_safety_locked = 0;
     g_uipc_v4_ok = 0;
     g_hooks_installed = 0;
     g_precap_armed = 0;
+    g_shutter_restore_pending = 0;
+    g_shutter_owned_dial = -1;
     g_collect_on = 0;
     g_collect_running = 0;
     g_collect_stop_req = 0;
@@ -5303,6 +5637,9 @@ PilotStatus pilot_module_init(const PilotApi *api)
     g_hook_mask = 0;
     g_log_lines = 0;
     g_err_count = 0;
+    g_precap_gate_lost = 0;
+    g_precap_gate_recovered = 0;
+    g_precap_cp_restart_pending = 0;
     memset(g_last_gf, 0, sizeof(g_last_gf));
     pthread_mutex_unlock(&g_state_lock);
 
@@ -5328,14 +5665,17 @@ PilotStatus pilot_module_init(const PilotApi *api)
     cfg_load_or_default(api);
 
     pthread_mutex_lock(&g_state_lock);
+    g_memory_normal_armed = g_cfg.normal_armed;
+    __atomic_store_n(&g_memory_startup_icon_dial, -1, __ATOMIC_RELEASE);
     g_menu_options[0].value = 0; /* Boot-default OFF */
     g_menu_options[1].value = range_idx_from_cfg(&g_cfg);
     g_menu_options[2].value = g_cfg.trigger_idx;
     g_menu_options[3].value = headroom_menu_idx_from_cfg(g_cfg.headroom_idx);
     g_menu_options[4].value = 0; /* Collect Mode boot-default OFF */
+    const int32_t photo_key = g_cfg.photo_key_idx;
     pthread_mutex_unlock(&g_state_lock);
 
-    apply_ui_language(current_ui_lang());
+    apply_ui_language(camera_ui_language());
 
     PilotStatus ui_rc = ui_register(MODULE_UI_NAME, g_menu_options, MENU_OPT_COUNT);
     if (ui_rc == PILOT_STATUS_OK) {
@@ -5344,7 +5684,21 @@ PilotStatus pilot_module_init(const PilotApi *api)
         pthread_mutex_unlock(&g_state_lock);
         ui_register_option_help(MODULE_UI_NAME, g_menu_helps, MENU_OPT_COUNT);
         ui_register_lang_cb(MODULE_UI_NAME, on_ui_lang_change, NULL);
-        log_event("INFO", "UI_REGISTERED", "5 options + guides registered with pilot_menu_ui.so");
+        char message[96];
+        snprintf(message, sizeof(message), "%u options + guides registered with pilot_menu_ui.so",
+                 (unsigned)MENU_OPT_COUNT);
+        log_event("INFO", "UI_REGISTERED", message);
+        if (photo_key != 0 && assign_photo_key(photo_key) != PILOT_STATUS_OK)
+            log_event("WARN", "PHOTO_KEY_UNAVAILABLE", "saved shortcut could not be applied");
+        register_memory_save_callback();
+        if (set_native_shortcut_callbacks(1) != PILOT_STATUS_OK)
+            log_event("WARN", "NATIVE_SHORTCUTS_UNAVAILABLE", "native key and Fn chooser hooks unavailable");
+#ifndef STAGE4_HOST_TEST
+        const PilotUiSetPrecaptureStatusFn show = (PilotUiSetPrecaptureStatusFn)dlsym(
+            RTLD_DEFAULT, PILOT_UI_SET_PRECAPTURE_STATUS_SYMBOL);
+        if (show)
+            (void)show(PILOT_PRECAPTURE_HIDDEN);
+#endif
     } else {
         char umsg[96];
         snprintf(umsg, sizeof(umsg), "pilot_menu_ui absent/unavailable rc=%d (degraded OK)", (int)ui_rc);
@@ -5377,11 +5731,15 @@ void stage4_test_reset(void)
     g_api = NULL;
     g_started = 0;
     g_safe_stop = 0;
+    g_disable_requested = 0;
+    reset_memory_modes_for_test();
     g_safety_ready = 0;
     g_safety_locked = 0;
     g_uipc_v4_ok = 0;
     g_hooks_installed = 0;
     g_precap_armed = 0;
+    g_shutter_restore_pending = 0;
+    g_shutter_owned_dial = -1;
     g_collect_on = 0;
     g_collect_running = 0;
     g_collect_stop_req = 0;
@@ -5395,6 +5753,9 @@ void stage4_test_reset(void)
     g_hook_mask = 0;
     g_log_lines = 0;
     g_err_count = 0;
+    g_precap_gate_lost = 0;
+    g_precap_gate_recovered = 0;
+    g_precap_cp_restart_pending = 0;
     memset(g_last_gf, 0, sizeof(g_last_gf));
     cfg_set_defaults(&g_cfg);
     init_play_field_offsets();
@@ -5403,6 +5764,7 @@ void stage4_test_reset(void)
     g_menu_options[2].value = g_cfg.trigger_idx;
     g_menu_options[3].value = headroom_menu_idx_from_cfg(g_cfg.headroom_idx);
     g_menu_options[4].value = 0;
+    g_photo_key_running = 0;
     g_ui_lang = PILOT_UI_LANG_EN;
     pthread_mutex_unlock(&g_state_lock);
     /* Keep the worker entry points referenced in host builds. */
@@ -5463,19 +5825,6 @@ uintptr_t stage4_test_play_field_literal(size_t i)
 uintptr_t stage4_test_prop_getter(size_t i)
 {
     return i <= PLAY_GATE_COUNT ? kPlayGate[i].accessor : 0u;
-}
-
-/* Exercise the boot-time shutter restore synchronously, the way the startup
- * worker would after its self-test. */
-void stage4_test_boot_restore(void)
-{
-    const PilotApi *api = g_api;
-    if (!api || !api->file || !api->file->read)
-        return;
-    const uintptr_t base = g_appfw_base;
-    shutter_state_load(api);
-    if (base != 0u && g_shutter_changed)
-        shutter_restore(api, base, "boot");
 }
 
 /* Logging hooks: drive the real sinks from the host tests. */

@@ -1,6 +1,7 @@
 {
   global:
     pilot_module_init;
+    pilot_precapture_prepare_disable_v1;
   local:
     *;
 };

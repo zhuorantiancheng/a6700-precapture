@@ -14,7 +14,7 @@
  * State header layout at 0x01ABD800 (64 bytes):
  *   +0x00 magic                 (0x50524334 = "PRC4")
  *   +0x04 flags                 (bit0=prequeue, bit1=vdf_split, bit2=raw_pressure, bit3=lamp_filter)
- *   +0x08 raw_headroom          (default 6, clamped >=2 -> headroom_units = weight * raw_headroom)
+ *   +0x08 raw_headroom          (requested RAW slots; pressure can increase the reserve)
  *   +0x0C raw_min_keep          (default 2, clamped >=2 -> never prune at/below raw_min_keep)
  *   +0x10 preq_reroute_cnt      (Stage 5 kind==2 rerouted to precap seq 9)
  *   +0x14 preq_pass_cnt         (Stage 5 normal frames passed through)
@@ -432,8 +432,8 @@ cp_raw_pressure_hook:
     cmp     r7, #2
     it      lo
     movlo   r7, #2
-    cmp     r2, r7
-    bls.w   .Lraw_done
+    cmp     r2, #0
+    beq.w   .Lraw_done
 
     /* Inspect tail node [ctrl+0x08] -> wi(+0x08) -> fobj(+0x00) -> raw_fmt(+0x5ECC) */
     ldr     r3, [r4, #CTRL_TAIL_OFF]
@@ -482,11 +482,30 @@ cp_raw_pressure_hook:
     movs    sb, #4
 
 .Lraw_got_w:
-    /* headroom_u = weight * max(OFF_RAW_HEADROOM, 2) */
+    /* One allocation ahead of saturation, reclaim the cached frames needed
+     * to make room for two allocations. The normal min_keep must not prevent
+     * release when those very frames can make the difference. Discard is
+     * asynchronous: budget against this snapshot, not an immediate free. */
+    subs    r6, r0, r1
+    bcc     .Lraw_full
+    cmp     r6, sb
+    bhi     .Lraw_normal_budget
+    blo     .Lraw_full
+    mov.w   r8, #1
+    b       .Lraw_critical_prune
+.Lraw_full:
+    mov.w   r8, #2
+.Lraw_critical_prune:
+    movs    r7, #0
+    b       .Lraw_prune_loop
+
+.Lraw_normal_budget:
+    /* The 2-slot profile needs a third slot to absorb an in-flight frame
+     * before the asynchronous discard has returned its allocation. */
     ldr     r3, [r5, #OFF_RAW_HEADROOM]
-    cmp     r3, #2
+    cmp     r3, #3
     it      lo
-    movlo   r3, #2
+    movlo   r3, #3
     mul     r3, sb, r3                 /* r3 = headroom_u */
 
     /* Rule A: if pool_cap > headroom_u && q_count*weight > pool_cap - headroom_u, prune up to 4 */

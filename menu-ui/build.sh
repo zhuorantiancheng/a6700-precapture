@@ -52,6 +52,13 @@ for sym in \
     pilot_ui_register_lang_cb_v1 \
     pilot_ui_register_option_help_v1 \
     pilot_ui_register_options_v1 \
+    pilot_ui_set_photo_key_v1 \
+    pilot_ui_set_memory_saved_v1 \
+    pilot_ui_set_native_shortcuts_v1 \
+    pilot_ui_set_native_shortcuts_v2 \
+    pilot_ui_notify_fn_state_v1 \
+    pilot_ui_set_precapture_status_v1 \
+    pilot_ui_precapture_icon_ready_v1 \
     pilot_ui_set_module_desc_v1 \
     pilot_ui_set_module_title_v1 \
     pilot_ui_set_rid_override_v1 \

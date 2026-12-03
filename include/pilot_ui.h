@@ -26,6 +26,17 @@ extern "C" {
 #define PILOT_UI_REGISTER_OPT_HELP_SYMBOL   "pilot_ui_register_option_help_v1"
 #define PILOT_UI_SET_MODULE_TITLE_SYMBOL    "pilot_ui_set_module_title_v1"
 #define PILOT_UI_REGISTER_LANG_CB_SYMBOL    "pilot_ui_register_lang_cb_v1"
+#define PILOT_UI_SET_PHOTO_KEY_SYMBOL       "pilot_ui_set_photo_key_v1"
+#define PILOT_UI_SET_MEMORY_SAVED_SYMBOL   "pilot_ui_set_memory_saved_v1"
+#define PILOT_UI_SET_NATIVE_SHORTCUTS_SYMBOL "pilot_ui_set_native_shortcuts_v1"
+#define PILOT_UI_SET_NATIVE_SHORTCUTS_V2_SYMBOL "pilot_ui_set_native_shortcuts_v2"
+#define PILOT_UI_NOTIFY_FN_STATE_SYMBOL "pilot_ui_notify_fn_state_v1"
+#define PILOT_UI_SET_PRECAPTURE_STATUS_SYMBOL "pilot_ui_set_precapture_status_v1"
+#define PILOT_UI_PRECAPTURE_ICON_READY_SYMBOL "pilot_ui_precapture_icon_ready_v1"
+#define PILOT_PRECAP_PREPARE_DISABLE_SYMBOL "pilot_precapture_prepare_disable_v1"
+#define PILOT_UI_PHOTO_KEY_C1               0x0066u
+#define PILOT_UI_PHOTO_KEY_C2               0x70E7u
+#define PILOT_UI_PHOTO_KEY_C3               0x70ECu
 
 enum {
     PILOT_UI_LANG_EN = 0,
@@ -83,11 +94,41 @@ typedef void (*PilotUiLangChangeCb)(int lang, void *user);
 typedef PilotStatus (*PilotUiRegisterLangCbFn)(const char *module_name,
                                                PilotUiLangChangeCb cb,
                                                void *user);
+typedef int (*PilotUiPhotoKeyFn)(void);
+typedef PilotStatus (*PilotUiSetPhotoKeyFn)(uint32_t code, PilotUiPhotoKeyFn action);
+typedef void (*PilotUiMemorySavedFn)(uint32_t slot);
+typedef PilotStatus (*PilotUiSetMemorySavedFn)(PilotUiMemorySavedFn action);
+typedef PilotStatus (*PilotPrecapPrepareDisableFn)(void);
+
+enum {
+    PILOT_PRECAPTURE_HIDDEN = 0,
+    PILOT_PRECAPTURE_STANDBY,
+    PILOT_PRECAPTURE_BUFFERING,
+    PILOT_PRECAPTURE_RECORDING,
+};
+typedef PilotStatus (*PilotUiSetPrecaptureStatusFn)(int status);
+
+enum {
+    PILOT_UI_NATIVE_FN_COUNT = 12,
+    PILOT_UI_NATIVE_C1 = 12,
+    PILOT_UI_NATIVE_C2 = 13,
+    PILOT_UI_NATIVE_C3 = 14
+};
+
+typedef struct {
+    int (*is_assigned)(uint32_t slot);
+    PilotStatus (*assign)(uint32_t slot, int enabled);
+    PilotUiPhotoKeyFn toggle;
+} PilotUiNativeShortcuts;
+typedef PilotStatus (*PilotUiSetNativeShortcutsFn)(const PilotUiNativeShortcuts *shortcuts);
+typedef PilotStatus (*PilotUiSetNativeShortcutsV2Fn)(const PilotUiNativeShortcuts *shortcuts,
+                                                     int (*is_armed)(void));
 
 typedef enum {
     PILOT_UI_OPT_BOOL = 0,
     PILOT_UI_OPT_ENUM = 1,
-    PILOT_UI_OPT_ACTION = 2
+    PILOT_UI_OPT_ACTION = 2,
+    PILOT_UI_OPT_CYCLE = 3
 } PilotUiOptionKind;
 
 typedef struct PilotUiOption {

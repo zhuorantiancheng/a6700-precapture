@@ -6,6 +6,7 @@
 #include "../include/pilot.h"
 #include "../include/pilot_ui.h"
 #include "../stage4-cp-hooks/cp_hooks_a6700.h"
+#include "../stage4-cp-hooks/cp_backup_guard_a6700.h"
 
 #include <assert.h>
 #include <stdint.h>
@@ -15,6 +16,11 @@
 
 extern PilotStatus pilot_module_init(const PilotApi *api);
 extern void stage4_test_reset(void);
+extern void stage4_test_save_memory_mode(uint32_t slot);
+extern void stage4_test_apply_memory_mode(int slot);
+extern void stage4_test_flush_memory_changes(void);
+extern PilotStatus pilot_precapture_prepare_disable_v1(void);
+extern PilotStatus stage4_test_native_shortcut(uint32_t slot, int enabled);
 extern int stage4_test_is_ready(void);
 extern int stage4_test_is_locked(void);
 extern int stage4_test_is_uipc_ok(void);
@@ -23,6 +29,7 @@ extern int stage4_test_hooks_installed(void);
 extern uint32_t stage4_test_hook_mask(void);
 extern void stage4_test_collect_run(int max_samples);
 extern PilotUiOption *stage4_test_get_options(size_t *n);
+extern int stage4_test_precapture_view_status(int live, int previous);
 extern size_t stage4_test_play_field_count(void);
 extern uintptr_t stage4_test_play_field_off(size_t i);
 extern uintptr_t stage4_test_play_field_literal(size_t i);
@@ -58,7 +65,8 @@ static char g_cfg_file[1024];
 static int g_has_cfg = 0;
 static int g_has_safe_stop = 0;
 static char g_last_toast[256];
-static char g_trace_buf[65536];
+static char g_trace_buf[513u * 1024u]; /* production limit plus the truncation marker */
+static int g_ignore_config_write;
 static char g_log_buf[65536];
 
 static uint64_t g_write_order[64];
@@ -69,6 +77,9 @@ static int g_illegal_ap_patch = 0;
 
 static uint64_t g_fail_patch_va = 0;
 static int g_fail_gf0_write = 0;
+static int g_lose_gf0_ack;
+static uint64_t g_lose_patch_ack_va;
+static int g_fail_tail_write;
 static int g_fail_all_cp_reads = 0;
 static int g_trace_fail_after = -1;
 static int g_cp_read_calls = 0;
@@ -100,13 +111,52 @@ static uint32_t g_group_id = 0;
 static uint32_t g_group_number = 0;
 /* Still shutter type the mock body reports: 0 = mechanical, 1 = electronic. */
 static uint32_t g_shutter_type = 0;
+static uint32_t g_mode_dial;
+static int g_have_dial_getter;
+static uint32_t g_recall_af;
+static uint32_t g_recall_s1;
+static int g_boot_icon_drawn = 1;
+
+int stage4_test_boot_icon_drawn(void) { return g_boot_icon_drawn; }
+static uint32_t g_recall_menu;
+static uint32_t g_view_full_press;
+static int g_press_during_backup_patch;
+
+static void recall_test_slot(int slot)
+{
+    const uint32_t dial[] = {3u, 5u, 6u, 7u};
+    g_mode_dial = dial[slot];
+    stage4_test_apply_memory_mode(slot);
+}
 /* still_image_shooting_status served to the sampler. The capture-window recorder
    triggers on its rising edge, so tests that want an idle body clear this. */
 static uint32_t g_still_img_shoot = 1;
 static unsigned long long g_collect_test_ms;
 static int g_shutter_served = 1;
-static char g_shutter_state_buf[64];
-static int g_shutter_state_present = 0;
+static unsigned g_shutter_requests;
+static int g_shutter_request_fails;
+static int g_shutter_actual_override;
+static uint32_t g_assigned_key;
+static PilotUiPhotoKeyFn g_key_action;
+static int g_assign_key_fails;
+
+PilotStatus host_test_assign_photo_key(uint32_t code, PilotUiPhotoKeyFn action)
+{
+    if (g_assign_key_fails)
+        return PILOT_STATUS_UNSUPPORTED;
+    g_assigned_key = code;
+    g_key_action = code ? action : NULL;
+    return PILOT_STATUS_OK;
+}
+
+int host_test_shutter_request(uint32_t type)
+{
+    ++g_shutter_requests;
+    if (g_shutter_request_fails)
+        return 0;
+    g_shutter_type = type;
+    return 1;
+}
 /* Set by T18 to serve a deliberately different stub; must be reset per test. */
 static uintptr_t g_getter_shift_va = 0;
 /* AP SD writing-buffer image counts (0x0998 slot1 / 0x0999 slot2). */
@@ -127,6 +177,9 @@ static void *g_mock_lang_cb_user = NULL;
 
 static void mock_reset(void)
 {
+    g_assigned_key = 0;
+    g_key_action = NULL;
+    g_assign_key_fails = 0;
     memset(g_cp_regions, 0, sizeof(g_cp_regions));
     g_cp_region_cnt = 0;
     memset(g_ap_entries, 0, sizeof(g_ap_entries));
@@ -136,6 +189,7 @@ static void mock_reset(void)
     g_has_safe_stop = 0;
     g_last_toast[0] = '\0';
     g_trace_buf[0] = '\0';
+    g_ignore_config_write = 0;
     g_log_buf[0] = '\0';
     g_write_order_cnt = 0;
     g_cp_write_cnt = 0;
@@ -143,6 +197,9 @@ static void mock_reset(void)
     g_illegal_ap_patch = 0;
     g_fail_patch_va = 0;
     g_fail_gf0_write = 0;
+    g_lose_gf0_ack = 0;
+    g_lose_patch_ack_va = 0u;
+    g_fail_tail_write = 0;
     g_fail_all_cp_reads = 0;
     g_trace_fail_after = -1;
     g_cp_read_calls = 0;
@@ -166,11 +223,20 @@ static void mock_reset(void)
     g_group_id = 0;
     g_group_number = 0;
     g_shutter_type = 1;   /* default the body to electronic so arming works */
+    g_mode_dial = 3u;
+    g_have_dial_getter = 1;
+    g_recall_af = 0u;
+    g_recall_s1 = 0u;
+    g_boot_icon_drawn = 1;
+    g_recall_menu = 0u;
+    g_view_full_press = 0u;
+    g_press_during_backup_patch = 0;
     g_still_img_shoot = 1;
     g_collect_test_ms = 0;
     g_shutter_served = 1;
-    g_shutter_state_buf[0] = '\0';
-    g_shutter_state_present = 0;
+    g_shutter_requests = 0;
+    g_shutter_request_fails = 0;
+    g_shutter_actual_override = -1;
     g_wbuf_s1 = 0;
     g_wbuf_s2 = 0;
     g_wbuf_served = 1;
@@ -273,6 +339,11 @@ static void seed_full_valid_a6700(int with_uipc_v4)
     add_cp(CP_HOOK_LAMP_FILTER_SITE, s_lamp, 4u);
     add_cp(CP_HOOK_VDF_TOKEN_SITE, s_vdf, 4u);
     add_cp(CP_HOOK_PREQUEUE_SITE, s_preq, 4u);
+    const uint8_t backup_ram[4] = {0xc2, 0xf0, 0x38, 0xe8};
+    const uint8_t backup_notify[4] = {0x44, 0xf6, 0x96, 0xe4};
+    add_cp(CP_BACKUP_RAM_SITE, backup_ram, sizeof(backup_ram));
+    add_cp(CP_BACKUP_NOTIFY_SITE, backup_notify, sizeof(backup_notify));
+    add_cp(CP_BACKUP_GUARD_BASE, CP_BACKUP_GUARD_STOCK, CP_BACKUP_GUARD_SIZE);
 
     /* CP UIPC v4 base windows */
     uint8_t u_hook_on[4]  = { 0x6a,0xf3,0x89,0xb7 };
@@ -427,6 +498,32 @@ static const uint8_t g_getter_shift_code[12] = {
 static PilotStatus mock_mem_read(uintptr_t addr, void *out, size_t len)
 {
     uintptr_t off = addr - 0x10000000u;
+    if (g_have_dial_getter && off == 0x02F91220u && len == 20u) {
+        static const uint8_t native_getter[] = {
+            0x80, 0xEC, 0x02, 0xB0, 0x00, 0x60, 0x3E, 0x91,
+            0x00, 0xA8, 0x41, 0x91, 0x00, 0x80, 0x08, 0x91,
+            0xC0, 0x03, 0x5F, 0xD6,
+        };
+        memcpy(out, native_getter, sizeof(native_getter));
+        return PILOT_STATUS_OK;
+    }
+    if (off == 0x08D7E050u && len == 4u) {
+        memset(out, 0, len);
+        return PILOT_STATUS_OK;
+    }
+    if (off == 0x08D8D1B8u && len == 4u) {
+        memcpy(out, &g_mode_dial, len);
+        return PILOT_STATUS_OK;
+    }
+    if ((off == 0x08D2303Cu || off == 0x08D22FB4u) && len == 4u) {
+        memcpy(out, &g_recall_menu, len);
+        return PILOT_STATUS_OK;
+    }
+    if (off == 0x08D2E298u && len == 4u) {
+        const uint32_t still = 2u;
+        memcpy(out, &still, len);
+        return PILOT_STATUS_OK;
+    }
     for (size_t i = 0; i < GETTER_BLOB_COUNT; ++i) {
         if (g_getter_blobs[i].va != off)
             continue;
@@ -479,8 +576,12 @@ static PilotStatus mock_mem_read(uintptr_t addr, void *out, size_t len)
     /* Gate input g2: registration bookkeeping; 1 refuses playback. */
     if (off == 0x08D2E398u && len == 4u) {
         uint8_t v[4] = { 0 };
-        v[0] = g_play_read_count >= 3u;
+        v[0] = g_recall_af || g_play_read_count >= 3u;
         memcpy(out, v, sizeof(v));
+        return PILOT_STATUS_OK;
+    }
+    if (off == 0x08D7E0A0u && len == 4u) {
+        memcpy(out, &g_recall_s1, len);
         return PILOT_STATUS_OK;
     }
     /* Gate inputs g5 / g6. */
@@ -490,8 +591,12 @@ static PilotStatus mock_mem_read(uintptr_t addr, void *out, size_t len)
         memcpy(out, v, sizeof(v));
         return PILOT_STATUS_OK;
     }
-    if (off == 0x08D2D068u && len == 4u)
-        return PILOT_STATUS_RANGE;
+    if (off == 0x08D2D068u && len == 4u) {
+        if (g_play_read_count != 0u)
+            return PILOT_STATUS_RANGE;
+        memcpy(out, &g_view_full_press, len);
+        return PILOT_STATUS_OK;
+    }
     if (off == 0x08D356BCu && len == 1u) {
         *(uint8_t *)out = 0u;
         return PILOT_STATUS_OK;
@@ -502,12 +607,21 @@ static PilotStatus mock_mem_read(uintptr_t addr, void *out, size_t len)
         return PILOT_STATUS_OK;
     }
     /* Still shutter type (0 = mechanical, 1 = electronic). */
+    if (off == 0x08D372D4u && len == 4u) {
+        /* The generic shutter property can stay at 1 in the native menu
+         * while the actual Still Shutter Type is mechanical. */
+        const uint32_t generic = 1u;
+        memcpy(out, &generic, 4u);
+        return PILOT_STATUS_OK;
+    }
     if (g_shutter_served && off == 0x08D37388u && len == 4u) {
         memcpy(out, &g_shutter_type, 4u);
         return PILOT_STATUS_OK;
     }
     if (g_shutter_served && off == 0x08D3738Cu && len == 4u) {
-        memcpy(out, &g_shutter_type, 4u);
+        uint32_t actual = g_shutter_actual_override < 0 ? g_shutter_type
+                          : (uint32_t)g_shutter_actual_override;
+        memcpy(out, &actual, 4u);
         return PILOT_STATUS_OK;
     }
     /* SD writing-buffer image counts (0x0998 slot1 / 0x0999 slot2). */
@@ -632,18 +746,15 @@ static PilotStatus mock_fread(const PilotFileApi *f, const char *n, char *b, siz
 {
     (void)f;
     if (strcmp(n, "SAFE_STOP") == 0) {
+        if (g_has_safe_stop < 0) return PILOT_STATUS_IO;
         if (!g_has_safe_stop) return PILOT_STATUS_NOT_FOUND;
         snprintf(b, c, "1");
         return PILOT_STATUS_OK;
     }
     if (strcmp(n, "config.json") == 0) {
+        if (g_has_cfg < 0) return PILOT_STATUS_IO;
         if (!g_has_cfg) return PILOT_STATUS_NOT_FOUND;
         snprintf(b, c, "%s", g_cfg_file);
-        return PILOT_STATUS_OK;
-    }
-    if (strcmp(n, "shutter_state.txt") == 0) {
-        if (!g_shutter_state_present) return PILOT_STATUS_NOT_FOUND;
-        snprintf(b, c, "%s", g_shutter_state_buf);
         return PILOT_STATUS_OK;
     }
     return PILOT_STATUS_NOT_FOUND;
@@ -652,11 +763,10 @@ static PilotStatus mock_fwrite(const PilotFileApi *f, const char *n, const char 
 {
     (void)f;
     if (strcmp(n, "config.json") == 0) {
-        snprintf(g_cfg_file, sizeof(g_cfg_file), "%s", t);
-        g_has_cfg = 1;
-    } else if (strcmp(n, "shutter_state.txt") == 0) {
-        snprintf(g_shutter_state_buf, sizeof(g_shutter_state_buf), "%s", t);
-        g_shutter_state_present = 1;
+        if (!g_ignore_config_write) {
+            snprintf(g_cfg_file, sizeof(g_cfg_file), "%s", t);
+            g_has_cfg = 1;
+        }
     } else if (strcmp(n, "precap_trace.txt") == 0) {
         snprintf(g_trace_buf, sizeof(g_trace_buf), "%s", t);
     } else if (strcmp(n, "stage4_log.txt") == 0) {
@@ -702,9 +812,14 @@ static PilotStatus mock_cp_write(uint64_t va, const void *in, size_t len)
     ++g_cp_write_cnt;
     if (g_write_order_cnt < 64u) g_write_order[g_write_order_cnt++] = va;
     if (va == 0x0199EF90ull && g_fail_gf0_write) return PILOT_STATUS_IO;
+    if (va == CP_HOOKS_STATE_BASE + 0x140u && g_fail_tail_write) return PILOT_STATUS_IO;
     struct mem_region *r = find_cp(va, len);
     if (!r) return PILOT_STATUS_RANGE;
     memcpy(r->data + (va - r->base), in, len);
+    if (va == 0x0199EF90ull && g_lose_gf0_ack && ((const uint8_t *)in)[0] == 0x10u) {
+        g_fail_gf0_write = 1;
+        return PILOT_STATUS_IO;
+    }
     return PILOT_STATUS_OK;
 }
 static PilotStatus mock_cp_patch(uint64_t va, const void *exp, const void *rep, size_t len)
@@ -717,6 +832,12 @@ static PilotStatus mock_cp_patch(uint64_t va, const void *exp, const void *rep, 
     uint8_t *dst = r->data + (va - r->base);
     if (exp && memcmp(dst, exp, len) != 0) return PILOT_STATUS_CONFLICT;
     memcpy(dst, rep, len);
+    if (va == g_lose_patch_ack_va) {
+        g_lose_patch_ack_va = 0u;
+        return PILOT_STATUS_IO;
+    }
+    if (va == CP_BACKUP_NOTIFY_SITE && g_press_during_backup_patch)
+        g_recall_af = 1u;
     return PILOT_STATUS_OK;
 }
 
@@ -796,11 +917,11 @@ int main(void)
     opts[0].on_change(&opts[0], NULL);
     assert(stage4_test_is_armed() == 1 && stage4_test_hooks_installed() == 1 && stage4_test_hook_mask() == 0xFu);
     const size_t n_code_chunks = (CP_HOOKS_CODE_SIZE + 255u) / 256u;
-    if (g_write_order_cnt != 1u + n_code_chunks + 6u) {
+    if (g_write_order_cnt != 4u + n_code_chunks + 6u) {
         for (size_t i = 0; i < g_write_order_cnt; ++i)
             fprintf(stderr, "[DBG] %zu 0x%llx\n", i, (unsigned long long)g_write_order[i]);
     }
-    assert(g_write_order_cnt == 1u + n_code_chunks + 6u);
+    assert(g_write_order_cnt == 4u + n_code_chunks + 6u);
     assert(g_write_order[0] == CP_HOOKS_STATE_BASE);
     for (size_t c = 0; c < n_code_chunks; ++c)
         assert(g_write_order[1u + c] == CP_HOOKS_CODE_BASE + c * 256u);
@@ -808,13 +929,16 @@ int main(void)
     assert(g_write_order[1u + n_code_chunks + 1u] == CP_HOOK_LAMP_FILTER_SITE);
     assert(g_write_order[1u + n_code_chunks + 2u] == CP_HOOK_VDF_TOKEN_SITE);
     assert(g_write_order[1u + n_code_chunks + 3u] == CP_HOOK_PREQUEUE_SITE);
-    assert(g_write_order[1u + n_code_chunks + 4u] == 0x0199EF90ull);
-    assert(g_write_order[1u + n_code_chunks + 5u] == ((uint64_t)CP_HOOKS_STATE_BASE + 0x140ull));
+    assert(g_write_order[1u + n_code_chunks + 4u] == CP_BACKUP_GUARD_BASE);
+    assert(g_write_order[1u + n_code_chunks + 5u] == CP_BACKUP_RAM_SITE);
+    assert(g_write_order[1u + n_code_chunks + 6u] == CP_BACKUP_NOTIFY_SITE);
+    assert(g_write_order[4u + n_code_chunks + 4u] == ((uint64_t)CP_HOOKS_STATE_BASE + 0x140ull));
+    assert(g_write_order[4u + n_code_chunks + 5u] == 0x0199EF90ull);
     assert(find_cp(CP_HOOKS_STATE_BASE, 320)->data[4] == 0xFu);
     assert(memcmp(find_cp(CP_HOOKS_CODE_BASE, CP_HOOKS_CODE_SIZE)->data, CP_HOOKS_A6700_BLOB, CP_HOOKS_CODE_SIZE) == 0);
     assert(find_cp(0x0199EF90ull, 4)->data[0] == 0x10u && find_cp(0x0199EF90ull, 4)->data[1] == 0x11u &&
            find_cp(0x0199EF90ull, 4)->data[2] == 0x00u && find_cp(0x0199EF90ull, 4)->data[3] == 5u);
-    printf("[PASS 5/13] Strict 5-stage ARM order verified (state->%zux<=256B cave->4 hooks->G_F0->tail)\n",
+    printf("[PASS 5/13] ARM order verified (state->%zux<=256B cave->4 hooks->backup guards->tail->G_F0)\n",
            n_code_chunks);
 
     /* T6: Stage C partial hook failure (prequeue fails) -> exact reverse rollback, G_F0 untouched */
@@ -905,9 +1029,9 @@ int main(void)
     g_has_cfg = 1;
     assert(pilot_module_init(&api) == PILOT_STATUS_OK);
     assert(stage4_test_is_locked() == 1 && stage4_test_is_ready() == 0);
-    assert(strstr(g_cfg_file, "\"schema\": 4") != NULL);
+    assert(strcmp(g_cfg_file, "{broken json") == 0);
     assert(g_cp_write_cnt == 0 && g_cp_patch_cnt == 0);
-    printf("[PASS 11/12] SAFE_STOP dormant (0 writes) & corrupt config fallback to schema 4\n");
+    printf("[PASS 11/12] SAFE_STOP dormant and corrupt config left intact\n");
 
     /* T12: Collect Mode toggle = continuous RO telemetry + abort on read errors;
      * the flag is runtime-only (reset to OFF on boot). */
@@ -1025,7 +1149,7 @@ int main(void)
      * for the dead shutter reported after a pre-capture session. */
     opts[0].value = 0; opts[0].on_change(&opts[0], NULL);
     assert(stage4_test_is_armed() == 0 && stage4_test_hooks_installed() == 0);
-    assert(strstr(g_last_toast, "stock") != NULL);
+    assert(strcmp(g_last_toast, "PreCap OFF") == 0);
     /* Case 2: turning OFF while a shot is in flight must keep the hooks, and
      * UNHOOK must then refuse. */
     opts[0].value = 1; opts[0].on_change(&opts[0], NULL);
@@ -1033,7 +1157,7 @@ int main(void)
     find_cp(0x0198AE7Cull, 56)->data[0x2C] = 1u;
     opts[0].value = 0; opts[0].on_change(&opts[0], NULL);
     assert(stage4_test_is_armed() == 0 && stage4_test_hooks_installed() == 1);
-    assert(strstr(g_last_toast, "hooks kept") != NULL);
+    assert(strcmp(g_last_toast, "Stopping PreCap") == 0);
     stage4_test_unhook_cp();
     assert(stage4_test_hooks_installed() == 1 && strstr(g_last_toast, "Busy") != NULL);
     /* The state area can become occupied after a successful boot check. */
@@ -1285,66 +1409,80 @@ int main(void)
         printf("[PASS 21/21] Grouping telemetry distinguishes NONE from CONTINUATION, 0 writes\n");
     }
 
-    /* T22: shutter type is measured, never written.
-     *
-     * Device result (2026-11-29): writing setting_still_shutter_type reported
-     * success and read back, but the body recomputed it within seconds and the
-     * physical shutter never changed. So the contract is now: refuse to arm on a
-     * mechanical shutter, and never touch the property. */
+    /* T22: The model request is distinct from firmware RAM patches. */
     {
-        /* A: mechanical -> arm is refused, nothing is written, the toast says why. */
         mock_reset();
         seed_full_valid_a6700(1);
-        g_allow_ap_patch = 1;
-        g_shutter_type = 0u;                       /* mechanical */
+        g_shutter_type = 0u;
+        g_inh_override = 0;
+        g_still_img_shoot = 0u;
         assert(pilot_module_init(&api) == PILOT_STATUS_OK);
         opts = stage4_test_get_options(&n_opt);
-        int patch_base = g_illegal_ap_patch;
-        unsigned calls = g_ap_patch_calls;
+        unsigned patches = g_ap_patch_calls;
         opts[0].value = 1; opts[0].on_change(&opts[0], NULL);
-        assert(stage4_test_is_armed() == 0);       /* refused */
-        assert(g_ap_patch_calls == calls);         /* zero writes */
-        assert(g_illegal_ap_patch == patch_base);
-        assert(strstr(g_last_toast, "Shutter Type=Electronic") != NULL);
-        assert(strstr(g_log_buf, "SHUTTER_MECHANICAL_REFUSED") != NULL);
-        /* Telemetry names both candidate properties. */
-        assert(strstr(g_log_buf, "still(0x04BD)=0") != NULL);
-        assert(strstr(g_log_buf, "generic(0x04B2)=") != NULL);
-        assert(g_shutter_state_present == 0);      /* no restore note */
+        assert(stage4_test_is_armed() && g_shutter_type == 1u && g_shutter_requests == 1);
+        assert(g_ap_patch_calls == patches);
+        opts[0].value = 0; opts[0].on_change(&opts[0], NULL);
+        assert(!stage4_test_is_armed() && g_shutter_type == 0u && g_shutter_requests == 2);
 
-        /* B: electronic -> arming works normally. */
-        mock_reset();
-        seed_full_valid_a6700(1);
-        g_allow_ap_patch = 1;
+        /* A manual change in the camera menu clears both admission and UI
+         * without making a second request to the camera's model. */
+        opts[0].value = 1; opts[0].on_change(&opts[0], NULL);
+        assert(stage4_test_is_armed() && g_shutter_requests == 3);
+        g_shutter_type = 0u;
+        assert(stage4_test_reconcile_step() == -1);
+        assert(!stage4_test_is_armed() && opts[0].value == 0 && g_shutter_requests == 3);
+        assert(find_cp(0x0199EF90ull, 4)->data[0] == 0);
+
+        /* Native electronic was already selected before the module armed. */
         g_shutter_type = 1u;
-        assert(pilot_module_init(&api) == PILOT_STATUS_OK);
-        opts = stage4_test_get_options(&n_opt);
         opts[0].value = 1; opts[0].on_change(&opts[0], NULL);
-        assert(stage4_test_is_armed() == 1);
-        assert(strstr(g_log_buf, "SHUTTER_MECHANICAL_REFUSED") == NULL);
+        assert(stage4_test_is_armed() && g_shutter_requests == 3);
+        g_wbuf_s1 = 1;
+        opts[0].value = 0; opts[0].on_change(&opts[0], NULL);
+        assert(!stage4_test_is_armed() && g_shutter_type == 1u && g_shutter_requests == 3);
+        assert(stage4_test_reconcile_step() == -1);
+        g_wbuf_s1 = 0;
+        assert(stage4_test_reconcile_step() == -1);
+        assert(g_shutter_type == 1u && g_shutter_requests == 3);
 
-        /* D: an unknown encoding (not 0/1) must not be read as mechanical. */
-        mock_reset();
-        seed_full_valid_a6700(1);
-        g_allow_ap_patch = 1;
-        g_shutter_type = 7u;                       /* enum this build does not know */
-        assert(pilot_module_init(&api) == PILOT_STATUS_OK);
-        opts = stage4_test_get_options(&n_opt);
+        /* A module-owned switch still restores once the write buffer drains. */
+        g_shutter_type = 0u;
         opts[0].value = 1; opts[0].on_change(&opts[0], NULL);
-        assert(stage4_test_is_armed() == 1);       /* guessing would block a working mode */
-        assert(strstr(g_log_buf, "SHUTTER_MECHANICAL_REFUSED") == NULL);
-        /* C: unreadable shutter is not evidence of mechanical -> do not refuse. */
-        mock_reset();
-        seed_full_valid_a6700(1);
-        g_allow_ap_patch = 1;
-        g_shutter_served = 0;                      /* reads fail */
-        assert(pilot_module_init(&api) == PILOT_STATUS_OK);
-        opts = stage4_test_get_options(&n_opt);
+        assert(stage4_test_is_armed() && g_shutter_requests == 4);
+        g_wbuf_s1 = 1;
+        opts[0].value = 0; opts[0].on_change(&opts[0], NULL);
+        assert(!stage4_test_is_armed() && g_shutter_type == 1u);
+        assert(stage4_test_reconcile_step() == 0);
+        g_wbuf_s1 = 0;
+        assert(stage4_test_reconcile_step() == -1);
+        assert(g_shutter_type == 0u && g_shutter_requests == 5);
+
+        /* Roll back a successful switch if the subsequent AP gate refuses. */
+        static const uint8_t prohibited[4] = { 1, 0, 0, 0 };
+        set_ap(0x08D9BCF0u, prohibited, sizeof(prohibited));
         opts[0].value = 1; opts[0].on_change(&opts[0], NULL);
-        assert(stage4_test_is_armed() == 1);
-        assert(strstr(g_log_buf, "unread,") != NULL);
-        printf("[PASS 22/22] Shutter is measured not written: mechanical refuses with 0 writes, "
-               "electronic arms, unreadable does not block\n");
+        assert(!stage4_test_is_armed() && g_shutter_type == 0u && g_shutter_requests == 7);
+        assert(g_ap_patch_calls == patches);
+
+        /* A model setting alone is insufficient to arm. */
+        static const uint8_t permitted[4] = { 0, 0, 0, 0 };
+        set_ap(0x08D9BCF0u, permitted, sizeof(permitted));
+        g_shutter_actual_override = 0;
+        opts[0].value = 1; opts[0].on_change(&opts[0], NULL);
+        assert(!stage4_test_is_armed() && g_shutter_type == 0u && g_shutter_requests == 9);
+        assert(strstr(g_log_buf, "SHUTTER_SWITCH_FAILED") != NULL);
+
+        g_shutter_request_fails = 1;
+        opts[0].value = 1; opts[0].on_change(&opts[0], NULL);
+        assert(!stage4_test_is_armed() && opts[0].value == 0 && g_shutter_type == 0u);
+        assert(strstr(g_last_toast, "Electronic shutter unavailable") != NULL);
+
+        g_shutter_served = 0;
+        unsigned requests = g_shutter_requests;
+        opts[0].value = 1; opts[0].on_change(&opts[0], NULL);
+        assert(!stage4_test_is_armed() && g_shutter_requests == requests);
+        printf("[PASS 22/37] Native shutter transitions, external change, idle restore, rollback and read failure\n");
     }
     /* T23: the log system itself — self-contained boot banner, WARN/ERROR
      * mirrored into the trace, consecutive duplicates collapsed, byte budget
@@ -1357,7 +1495,7 @@ int main(void)
 
         /* Banner: a returned file identifies its own build and environment. */
         assert(strstr(g_trace_buf, "=== A6700 PreCap boot utc=") != NULL);
-        assert(strstr(g_trace_buf, "module=stage4-precap-v5.8.2-menu-i18n-guide") != NULL);
+        assert(strstr(g_trace_buf, "module=stage4-precap-v5.8.20-boot-focus") != NULL);
         assert(strstr(g_trace_buf, "[BOOT_ENV] ready=1") != NULL);
         assert(strstr(g_trace_buf, "[BOOT_CFG] mode=") != NULL);
         assert(strstr(g_trace_buf, "[BOOT_MAP] shutter_set=0x8d37388") != NULL);
@@ -1546,7 +1684,7 @@ int main(void)
         g_reg_set = 0u; g_reg_act = 0u; g_inh_override = 0;
         opts[0].value = 0; opts[0].on_change(&opts[0], NULL);
         assert(strstr(g_log_buf, "PRECAP_PLAY_STUCK") == NULL);
-        assert(strstr(g_last_toast, "stock") != NULL);
+        assert(strcmp(g_last_toast, "PreCap OFF") == 0);
         printf("[PASS 26/26] Disarm reports a stuck registration up front, writes nothing\n");
     }
     /* T28: arming while the previous registration is still unfinished must warn
@@ -1717,8 +1855,9 @@ int main(void)
         assert(pilot_module_init(&api) == PILOT_STATUS_OK);
         assert(strstr(g_log_buf, "CP_BOOT_G_SELFHEAL_FAIL") != NULL);
         assert(strstr(g_last_toast, "G_F0 heal FAIL") != NULL);
+        assert(!stage4_test_is_ready());
 
-        /* T33c: Hooks already armed (hooks=0xF) + non-zero boot_G -> NOT wiped! */
+        /* T33c: Retained CP hooks drain outstanding frames with the gate shut. */
         mock_reset();
         seed_full_valid_a6700(1);
         g_still_img_shoot = 0u;
@@ -1754,9 +1893,9 @@ int main(void)
         }
         assert(pilot_module_init(&api) == PILOT_STATUS_OK);
         assert(stage4_test_is_ready() == 1 && stage4_test_hook_mask() == 0xFu);
-        assert(g_cp_write_cnt == 0);
-        assert(find_cp(0x0199EF90ull, 4u)->data[0] == 0x10u);
-        assert(strstr(g_log_buf, "CP_BOOT_G_SELFHEAL") == NULL);
+        assert(g_cp_write_cnt == 1);
+        assert(find_cp(0x0199EF90ull, 4u)->data[0] == 0u);
+        assert(strstr(g_log_buf, "CP_BOOT_G_SELFHEAL") != NULL);
 
         /* T33d: Relocated safe cave base 0x01ABD800 & pool=(a,f,u,lim,ref) telemetry */
         assert(CP_HOOKS_STATE_BASE == 0x01ABD800u);
@@ -1899,10 +2038,10 @@ int main(void)
         printf("[PASS 34/37] v5.7.4 raw_u_base ARM seeding, gated reconcile, fallback, rbase/wbuf RO telemetry & unhook cleanup verified\n");
     }
 
-    /* T35: Unified Pre-Shoot Range (9 choices) & RAW Headroom (4 choices incl. Max 2 Slots) schema-4 compat */
+    /* T35: Pre-Shoot Range and RAW Headroom schema-4 compatibility. */
     {
-        static const uint8_t  kExpMode[9]   = { 1u, 1u, 1u, 1u, 1u, 1u, 0u, 0u, 0u };
-        static const uint8_t  kExpVal[9]    = { 10u, 20u, 30u, 50u, 80u, 100u, 5u, 10u, 15u };
+        static const uint8_t  kExpMode[]   = { 1u, 1u, 1u, 1u, 1u, 1u, 0u, 0u };
+        static const uint8_t  kExpVal[]    = { 10u, 20u, 30u, 50u, 80u, 100u, 5u, 10u };
         static const uint32_t kExpSlots[4]  = { 8u, 6u, 4u, 2u };
         static const int32_t  kExpCfgHr[4]  = { 2, 0, 1, 3 };
 
@@ -1927,9 +2066,10 @@ int main(void)
         assert(find_cp(0x0199EF90ull, 4u)->data[2] == 1u);    /* Time mode */
         assert(find_cp(0x0199EF90ull, 4u)->data[3] == 80u);   /* 0.8s */
 
-        /* Sweep all 9 unified Pre-Shoot Range values live */
-        for (int32_t r = 0; r < 9; ++r) {
-            opts[1].value = r;
+        /* Sweep all retained Pre-Shoot Range values live. */
+        assert(opts[1].choice_count == sizeof(kExpVal) / sizeof(kExpVal[0]));
+        for (size_t r = 0; r < opts[1].choice_count; ++r) {
+            opts[1].value = (int32_t)r;
             opts[1].on_change(&opts[1], NULL);
             assert(find_cp(0x0199EF90ull, 4u)->data[2] == kExpMode[r]);
             assert(find_cp(0x0199EF90ull, 4u)->data[3] == kExpVal[r]);
@@ -1961,144 +2101,724 @@ int main(void)
             assert(opts[1].value == 6);
             assert(opts[3].value == 3); /* Max (2 Slots) persisted & restored */
         }
-        printf("[PASS 35/37] Unified Range (9/9), RAW Headroom (4/4 incl. 2-slot Max) & schema-4 compat verified\n");
+        mock_reset();
+        seed_full_valid_a6700(1);
+        snprintf(g_cfg_file, sizeof(g_cfg_file),
+                 "{\"schema\":4,\"pre_time_idx\":4,\"trigger_idx\":1,\"limit_mode_idx\":2,"
+                 "\"headroom_idx\":1,\"photo_key_idx\":2,\"memory_saved\":7,\"memory_armed\":5,\"fn_slots\":1}");
+        g_has_cfg = 1;
+        assert(pilot_module_init(&api) == PILOT_STATUS_OK);
+        opts = stage4_test_get_options(&n_opt);
+        assert(opts[1].value == 6 && opts[2].value == 1 && opts[3].value == 2);
+        assert(g_assigned_key == PILOT_UI_PHOTO_KEY_C2);
+        opts[0].value = 1; opts[0].on_change(&opts[0], NULL);
+        assert(stage4_test_is_armed());
+        const uint8_t *gate = find_cp(0x0199EF90ull, 4u)->data;
+        assert(gate[1] == 0x21u && gate[2] == 0u && gate[3] == 5u);
+        opts[1].value = 8; opts[1].on_change(&opts[1], NULL);
+        assert(gate[2] == 0u && gate[3] == 5u);
+        opts[1].value = 6; opts[1].on_change(&opts[1], NULL);
+        assert(strstr(g_cfg_file, "\"limit_mode_idx\": 0"));
+        assert(strstr(g_cfg_file, "\"memory_armed\": 5"));
+        assert(strstr(g_cfg_file, "\"fn_slots\": 1"));
+        printf("[PASS 35/37] Eight range options, RAW Headroom (4/4), and legacy 15-frame load maps to the 5-frame CP limit\n");
     }
 
-    /* T36: Dynamic language getter decode (0x02F79714 -> 0x08D38A0C), RO camera language fallback & live switch */
+    /* T36: Menu labels follow the camera language while shooting text stays English. */
     {
-        /* A: Fallback RO camera language = Simplified Chinese (0x19) */
         mock_reset();
         seed_full_valid_a6700(1);
-        g_mock_ui_lang = -1;     /* force RO fallback via appFw+0x08D38A0C */
-        g_cam_lang = 0x19u;      /* Sony ILCE-6700 Simplified Chinese */
+        g_mock_ui_lang = PILOT_UI_LANG_ZH;
+        g_cam_lang = 0x19u;
         assert(pilot_module_init(&api) == PILOT_STATUS_OK);
         assert(stage4_test_lang_off() == 0x08D38A0Cu);
-        assert(strstr(g_trace_buf, "lang=0x8d38a0c") != NULL);
-        assert(stage4_test_get_lang() == PILOT_UI_LANG_ZH);
-        assert(strcmp(g_mock_mod_title, "\xe9\xa2\x84\xe6\x8b\x8d\xe6\x91\x84") == 0); /* 预拍摄 */
-        assert(strstr(g_last_toast, "\xe9\xa2\x84\xe6\x8b\x8d\xe6\x91\x84") != NULL);
-        assert(g_cp_write_cnt == 0 && g_cp_patch_cnt == 0 && g_illegal_ap_patch == 0);
-
-        /* B: Fallback RO camera language = English (0x00) */
-        mock_reset();
-        seed_full_valid_a6700(1);
-        g_mock_ui_lang = -1;
-        g_cam_lang = 0x00u;
-        assert(pilot_module_init(&api) == PILOT_STATUS_OK);
-        assert(stage4_test_get_lang() == PILOT_UI_LANG_EN);
-        assert(strcmp(g_mock_mod_title, "Pre-Capture") == 0);
-
-        /* C: Fallback RO camera language = unknown language (0x05) -> English fallback */
-        mock_reset();
-        seed_full_valid_a6700(1);
-        g_mock_ui_lang = -1;
-        g_cam_lang = 0x05u;
-        assert(pilot_module_init(&api) == PILOT_STATUS_OK);
-        assert(stage4_test_get_lang() == PILOT_UI_LANG_EN);
-        assert(strcmp(g_mock_mod_title, "Pre-Capture") == 0);
-
-        /* D: Live language callback registered with pilot_menu_ui switches titles, choices & guides */
         assert(g_mock_lang_cb != NULL);
         g_mock_lang_cb(PILOT_UI_LANG_ZH, g_mock_lang_cb_user);
         assert(stage4_test_get_lang() == PILOT_UI_LANG_ZH);
-        assert(strcmp(g_mock_mod_title, "\xe9\xa2\x84\xe6\x8b\x8d\xe6\x91\x84") == 0);
+        assert(strcmp(g_mock_mod_title, "预拍摄") == 0);
         opts = stage4_test_get_options(&n_opt);
         assert(n_opt == 5u);
-        assert(strcmp(opts[1].label, "\xe9\xa2\x84\xe6\x8b\x8d\xe8\x8c\x83\xe5\x9b\xb4") == 0); /* 预拍范围 */
-        assert(strcmp(opts[1].choices[0], "0.1 \xe7\xa7\x92") == 0); /* 0.1 秒 */
-        assert(strcmp(opts[1].choices[6], "5 \xe5\xbc\xa0 (\xe6\x8e\xa8\xe8\x8d\x90)") == 0); /* 5 张 (推荐) */
-        assert(strcmp(opts[3].label, "RAW \xe7\xbc\x93\xe5\xad\x98\xe9\xa2\x84\xe7\x95\x99") == 0); /* RAW 缓存预留 */
-        assert(strcmp(opts[3].choices[3], "\xe6\xbf\x80\xe8\xbf\x9b (2 \xe5\xbc\xa0)") == 0); /* 激进 (2 张) */
-        assert(strcmp(opts[4].label, "\xe8\xb0\x83\xe8\xaf\x95\xe9\x87\x87\xe9\x9b\x86") == 0); /* 调试采集 */
-        assert(strstr(g_mock_helps[1].desc, "\xe9\xa2\x84\xe6\x8b\x8d") != NULL);
-        assert(strstr(g_mock_helps[3].desc, "RAW") != NULL);
-        assert(strstr(g_mock_helps[4].desc, "precap_trace.txt") != NULL);
+        assert(strcmp(opts[1].label, "预拍范围") == 0);
+        assert(strcmp(opts[3].label, "RAW 缓存预留") == 0);
+        assert(strcmp(opts[4].label, "调试采集") == 0);
+        opts[0].value = 1; opts[0].on_change(&opts[0], NULL);
+        assert(stage4_test_is_armed());
+        assert(strcmp(g_last_toast, "PreCap ON") == 0);
+        opts[0].value = 0; opts[0].on_change(&opts[0], NULL);
+        assert(!stage4_test_is_armed());
+        assert(strcmp(g_last_toast, "PreCap OFF") == 0);
         g_mock_lang_cb(PILOT_UI_LANG_EN, g_mock_lang_cb_user);
-        assert(stage4_test_get_lang() == PILOT_UI_LANG_EN);
-        assert(strcmp(opts[1].label, "Pre-Shoot Range") == 0);
-        assert(strcmp(opts[1].choices[0], "0.1 sec") == 0);
-        assert(strcmp(opts[1].choices[6], "5 Frames (Rec.)") == 0);
-        assert(strcmp(opts[3].label, "RAW Headroom") == 0);
-        assert(strcmp(opts[3].choices[3], "Max (2 Slots)") == 0);
-        assert(strcmp(opts[4].label, "Collect Mode") == 0);
-        assert(strstr(g_mock_helps[1].desc, "frames") != NULL);
-        printf("[PASS 36/37] Camera language getter decode (0x08D38A0C), RO fallback & live i18n switch verified\n");
+        assert(strcmp(opts[1].label, "Range") == 0);
+        printf("[PASS 36/39] Chinese menus and English shooting toasts\n");
     }
 
-    /* T37: Bilingual guides completeness (EN/ZH), choice label bounds, ZH toasts & strictly ASCII logs */
+    /* T37: English guides and compact shooting toasts. */
     {
         mock_reset();
         seed_full_valid_a6700(1);
         assert(pilot_module_init(&api) == PILOT_STATUS_OK);
         opts = stage4_test_get_options(&n_opt);
-        assert(n_opt == 5u);
-
-        for (int lang = 0; lang < 2; ++lang) {
-            stage4_test_notify_lang(lang);
-            size_t hn = 0;
-            const PilotUiOptionHelp *helps = stage4_test_get_option_helps(&hn);
-            assert(hn == 5u && g_mock_help_count == 5u);
-            assert(g_mock_mod_title[0] != '\0' && g_mock_mod_desc[0] != '\0');
-            for (size_t i = 0; i < n_opt; ++i) {
-                assert(opts[i].label && opts[i].label[0] != '\0');
-                assert(helps[i].desc && helps[i].desc[0] != '\0');
-                assert(helps[i].extra_hint && helps[i].extra_hint[0] != '\0');
-                assert(helps[i].choice_descs != NULL);
-                if (opts[i].kind == PILOT_UI_OPT_BOOL) {
-                    assert(helps[i].choice_desc_count == 2u);
-                    assert(helps[i].choice_descs[0] && helps[i].choice_descs[0][0] != '\0');
-                    assert(helps[i].choice_descs[1] && helps[i].choice_descs[1][0] != '\0');
-                } else if (opts[i].kind == PILOT_UI_OPT_ENUM) {
-                    assert(helps[i].choice_desc_count == opts[i].choice_count);
-                    for (size_t c = 0; c < opts[i].choice_count; ++c) {
-                        assert(opts[i].choices[c] && opts[i].choices[c][0] != '\0');
-                        if (lang == PILOT_UI_LANG_EN)
-                            assert(strlen(opts[i].choices[c]) <= 16u);
-                        assert(helps[i].choice_descs[c] && helps[i].choice_descs[c][0] != '\0');
-                    }
-                }
+        size_t help_count = 0;
+        const PilotUiOptionHelp *helps = stage4_test_get_option_helps(&help_count);
+        assert(n_opt == 5u && help_count == n_opt);
+        assert(strcmp(opts[4].label, "Trace") == 0);
+        for (size_t i = 0; i < n_opt; ++i) {
+            assert(helps[i].desc[0] && helps[i].extra_hint[0]);
+            const size_t choices = opts[i].kind == PILOT_UI_OPT_BOOL ? 2u : opts[i].choice_count;
+            assert(helps[i].choice_desc_count == choices);
+            for (size_t c = 0; c < choices; ++c) {
+                assert(helps[i].choice_descs[c][0]);
+                if (opts[i].kind != PILOT_UI_OPT_BOOL)
+                    assert(strlen(opts[i].choices[c]) <= 16u);
             }
         }
-
-        /* Exercise Chinese toasts (range, trigger, headroom, collect toggle, mechanical shutter block, arm/disarm)
-         * and verify both stage4_log.txt and precap_trace.txt remain strictly printable ASCII. */
-        g_mock_ui_lang = PILOT_UI_LANG_ZH;
-        stage4_test_notify_lang(PILOT_UI_LANG_ZH);
-        opts[1].value = 8; opts[1].on_change(&opts[1], NULL); /* 15 张 */
-        assert(strstr(g_last_toast, "\xe9\xa2\x84\xe6\x8b\x8d\xe8\x8c\x83\xe5\x9b\xb4") != NULL);
-        opts[2].value = 1; opts[2].on_change(&opts[2], NULL);
-        assert(strstr(g_last_toast, "\xe8\xa7\xa6\xe5\x8f\x91\xe6\x96\xb9\xe5\xbc\x8f") != NULL);
-        opts[3].value = 3; opts[3].on_change(&opts[3], NULL); /* 激进 (2 张) */
-        assert(strstr(g_last_toast, "RAW \xe7\xbc\x93\xe5\xad\x98\xe9\xa2\x84\xe7\x95\x99") != NULL);
-        assert(strstr(g_last_toast, "\xe6\xbf\x80\xe8\xbf\x9b") != NULL);
-        opts[4].value = 1; opts[4].on_change(&opts[4], NULL);
-        assert(opts[4].value == 1);
-        assert(strstr(g_last_toast, "\xe8\xb0\x83\xe8\xaf\x95\xe9\x87\x87\xe9\x9b\x86") != NULL); /* 调试采集 */
-        opts[4].value = 0; opts[4].on_change(&opts[4], NULL);
-        assert(strstr(g_last_toast, "\xe8\xb0\x83\xe8\xaf\x95\xe9\x87\x87\xe9\x9b\x86") != NULL);
-        g_shutter_type = 0u;
+        opts[1].value = 7; opts[1].on_change(&opts[1], NULL);
+        assert(strncmp(g_last_toast, "Range: ", 7) == 0);
+        opts[3].value = 3; opts[3].on_change(&opts[3], NULL);
+        assert(strncmp(g_last_toast, "RAW: ", 5) == 0);
         opts[0].value = 1; opts[0].on_change(&opts[0], NULL);
-        assert(stage4_test_is_armed() == 0);
-        assert(strstr(g_last_toast, "\xe7\x94\xb5\xe5\xad\x90\xe5\xbf\xab\xe9\x97\xa8") != NULL); /* 电子快门 */
-        g_shutter_type = 1u;
-        opts[0].value = 1; opts[0].on_change(&opts[0], NULL);
-        assert(stage4_test_is_armed() == 1);
-        assert(strstr(g_last_toast, "\xe9\xa2\x84\xe6\x8b\x8d\xe6\x91\x84\xe5\xb7\xb2\xe5\xbc\x80") != NULL); /* 预拍摄已开 */
+        assert(stage4_test_is_armed());
+        assert(strcmp(g_last_toast, "PreCap ON") == 0);
         opts[0].value = 0; opts[0].on_change(&opts[0], NULL);
-        assert(stage4_test_is_armed() == 0);
-        assert(strstr(g_last_toast, "\xe9\xa2\x84\xe6\x8b\x8d\xe6\x91\x84\xe5\xb7\xb2\xe5\x85\xb3") != NULL); /* 预拍摄已关 */
-
-        for (const char *q = g_log_buf; *q; ++q) {
-            const unsigned char c = (unsigned char)*q;
-            assert(c == '\n' || (c >= 0x20u && c <= 0x7Eu));
-        }
+        assert(!stage4_test_is_armed());
+        assert(strcmp(g_last_toast, "PreCap OFF") == 0);
         for (const char *q = g_trace_buf; *q; ++q) {
             const unsigned char c = (unsigned char)*q;
             assert(c == '\n' || (c >= 0x20u && c <= 0x7Eu));
         }
-        assert(g_illegal_ap_patch == 0);
-        printf("[PASS 37/37] Full EN/ZH guides, choice lengths, ZH toasts & strictly ASCII logs verified\n");
+        printf("[PASS 37/39] English guides and compact shooting toasts\n");
     }
-    printf("\nALL 37/37 ASAN+UBSAN STAGE-4 CONTROLLER TESTS PASSED!\n");
+    /* T38: A custom key shares the menu's arm, disarm, and shutter path. */
+    {
+        mock_reset();
+        seed_full_valid_a6700(1);
+        g_shutter_type = 0u;
+        g_inh_override = 0;
+        g_still_img_shoot = 0u;
+        assert(pilot_module_init(&api) == PILOT_STATUS_OK);
+        opts = stage4_test_get_options(&n_opt);
+        assert(g_assigned_key == 0u && !g_key_action);
+
+        assert(stage4_test_native_shortcut(PILOT_UI_NATIVE_C1, 1) == PILOT_STATUS_OK);
+        assert(g_assigned_key == PILOT_UI_PHOTO_KEY_C1 && g_key_action);
+        assert(g_key_action() == 1);
+        assert(stage4_test_is_armed() && opts[0].value == 1 && g_shutter_type == 1u);
+        assert(g_key_action() == 1);
+        assert(!stage4_test_is_armed() && opts[0].value == 0 && g_shutter_type == 0u);
+        assert(g_shutter_requests == 2u);
+
+        g_assign_key_fails = 1;
+        assert(stage4_test_native_shortcut(PILOT_UI_NATIVE_C2, 1) != PILOT_STATUS_OK);
+        assert(g_assigned_key == PILOT_UI_PHOTO_KEY_C1);
+        g_assign_key_fails = 0;
+        assert(stage4_test_native_shortcut(PILOT_UI_NATIVE_C2, 1) == PILOT_STATUS_OK);
+        assert(g_assigned_key == PILOT_UI_PHOTO_KEY_C2 && g_key_action);
+        assert(strstr(g_cfg_file, "\"photo_key_idx\": 2") != NULL);
+
+        char saved_cfg[sizeof(g_cfg_file)];
+        snprintf(saved_cfg, sizeof(saved_cfg), "%s", g_cfg_file);
+        mock_reset();
+        seed_full_valid_a6700(1);
+        snprintf(g_cfg_file, sizeof(g_cfg_file), "%s", saved_cfg);
+        g_has_cfg = 1;
+        assert(pilot_module_init(&api) == PILOT_STATUS_OK);
+        opts = stage4_test_get_options(&n_opt);
+        assert(g_assigned_key == PILOT_UI_PHOTO_KEY_C2 && g_key_action);
+        assert(!stage4_test_is_armed());
+        assert(stage4_test_native_shortcut(PILOT_UI_NATIVE_C2, 0) == PILOT_STATUS_OK);
+        assert(g_assigned_key == 0u && !g_key_action);
+        assert(strstr(g_cfg_file, "\"photo_key_idx\": 0") != NULL);
+        printf("[PASS 38/38] C1/C2 assignment, persistence, and shared shutter transitions verified\n");
+    }
+    /* T39: body-slot save/recall and orderly module disable. */
+    {
+        mock_reset();
+        seed_full_valid_a6700(1);
+        g_shutter_type = 0u;
+        assert(pilot_module_init(&api) == PILOT_STATUS_OK);
+        opts = stage4_test_get_options(&n_opt);
+        assert(stage4_test_native_shortcut(PILOT_UI_NATIVE_C2, 1) == PILOT_STATUS_OK);
+        assert(g_key_action && g_key_action());
+        stage4_test_save_memory_mode(1);
+        assert(g_key_action());
+        stage4_test_save_memory_mode(2);
+        stage4_test_save_memory_mode(4);
+        assert(strstr(g_cfg_file, "\"memory_saved\": 3"));
+        assert(strstr(g_cfg_file, "\"memory_armed\": 1"));
+
+        char saved_cfg[sizeof(g_cfg_file)];
+        snprintf(saved_cfg, sizeof(saved_cfg), "%s", g_cfg_file);
+        mock_reset();
+        seed_full_valid_a6700(1);
+        g_shutter_type = 0u;
+        snprintf(g_cfg_file, sizeof(g_cfg_file), "%s", saved_cfg);
+        g_has_cfg = 1;
+        assert(pilot_module_init(&api) == PILOT_STATUS_OK);
+        assert(!stage4_test_is_armed());
+        recall_test_slot(1);
+        assert(stage4_test_is_armed() && g_shutter_type == 1u);
+        assert(g_key_action());
+        recall_test_slot(1);
+        assert(!stage4_test_is_armed() && g_shutter_type == 0u);
+        recall_test_slot(0);
+        recall_test_slot(1);
+        assert(stage4_test_is_armed() && g_shutter_type == 1u);
+        recall_test_slot(2);
+        assert(!stage4_test_is_armed() && g_shutter_type == 1u);
+        g_shutter_type = 0u; /* The next native preset loads its own shutter. */
+        recall_test_slot(1);
+        assert(stage4_test_is_armed() && g_shutter_type == 1u);
+
+        struct mem_region *pool = find_cp(0x0198AE7Cull, 56);
+        pool->data[0x2C] = 1u;
+        assert(pilot_precapture_prepare_disable_v1() == PILOT_STATUS_CONFLICT);
+        assert(!stage4_test_is_armed() && stage4_test_hooks_installed());
+        assert(g_shutter_type == 1u && g_key_action && !g_key_action());
+        pool->data[0x2C] = 0u;
+        assert(pilot_precapture_prepare_disable_v1() == PILOT_STATUS_OK);
+        assert(!stage4_test_is_armed() && !stage4_test_hooks_installed());
+        assert(g_shutter_type == 0u && !g_assigned_key && !g_key_action);
+        recall_test_slot(2);
+        recall_test_slot(1);
+        stage4_test_save_memory_mode(3);
+        assert(!stage4_test_is_armed());
+        assert(strcmp(g_cfg_file, saved_cfg) == 0);
+        assert(pilot_precapture_prepare_disable_v1() == PILOT_STATUS_OK);
+        printf("[PASS 39/39] Body slot persistence, shutter recall and disable cleanup\n");
+    }
+    {
+        mock_reset();
+        seed_full_valid_a6700(1);
+        assert(pilot_module_init(&api) == PILOT_STATUS_OK);
+        assert(stage4_test_native_shortcut(PILOT_UI_NATIVE_C1, 1) == PILOT_STATUS_OK);
+        assert(g_assigned_key == PILOT_UI_PHOTO_KEY_C1);
+        assert(stage4_test_native_shortcut(PILOT_UI_NATIVE_C2, 1) == PILOT_STATUS_OK);
+        assert(stage4_test_native_shortcut(PILOT_UI_NATIVE_C1, 0) == PILOT_STATUS_OK);
+        assert(g_assigned_key == PILOT_UI_PHOTO_KEY_C2);
+        assert(stage4_test_native_shortcut(0u, 1) == PILOT_STATUS_OK);
+        assert(stage4_test_native_shortcut(11u, 1) == PILOT_STATUS_OK);
+        assert(strstr(g_cfg_file, "\"fn_slots\": 2049"));
+        assert(stage4_test_native_shortcut(PILOT_UI_NATIVE_C3, 1) == PILOT_STATUS_OK);
+        assert(g_assigned_key == PILOT_UI_PHOTO_KEY_C3);
+        assert(stage4_test_native_shortcut(PILOT_UI_NATIVE_C3 + 1u, 1) == PILOT_STATUS_INVALID_ARGUMENT);
+        assert(stage4_test_native_shortcut(0u, 0) == PILOT_STATUS_OK);
+        assert(strstr(g_cfg_file, "\"fn_slots\": 2048"));
+        assert(pilot_precapture_prepare_disable_v1() == PILOT_STATUS_OK);
+        assert(!g_assigned_key);
+        assert(stage4_test_native_shortcut(1u, 1) == PILOT_STATUS_CONFLICT);
+        assert(strstr(g_cfg_file, "\"fn_slots\": 2048"));
+        printf("[PASS 40/40] Native shortcut assignments stored on card and blocked after disable\n");
+    }
+    /* T41: ordinary S/A state survives a trip through a saved body mode. */
+    {
+        mock_reset();
+        seed_full_valid_a6700(1);
+        g_shutter_type = 0u;
+        assert(pilot_module_init(&api) == PILOT_STATUS_OK);
+        opts = stage4_test_get_options(&n_opt);
+        stage4_test_apply_memory_mode(0);
+        stage4_test_save_memory_mode(2);
+        opts[0].value = 1; opts[0].on_change(&opts[0], NULL);
+        assert(stage4_test_is_armed() && g_shutter_type == 1u);
+        g_mode_dial = 6u;
+        g_shutter_type = 0u; /* Sony recalls its shutter before the module settles the dial. */
+        (void)stage4_test_reconcile_step();
+        stage4_test_apply_memory_mode(2);
+        assert(!stage4_test_is_armed() && g_shutter_type == 0u);
+        g_mode_dial = 3u;
+        stage4_test_apply_memory_mode(0);
+        assert(stage4_test_is_armed() && g_shutter_type == 1u);
+        /* Re-arm failed while shooting. Reapplying the same dial must retry. */
+        g_mode_dial = 6u;
+        stage4_test_apply_memory_mode(2);
+        struct mem_region *pool = find_cp(0x0198AE7Cull, 56);
+        pool->data[0x2C] = 1u;
+        g_mode_dial = 2u;
+        stage4_test_apply_memory_mode(0);
+        assert(!stage4_test_is_armed());
+        pool->data[0x2C] = 0u;
+        stage4_test_apply_memory_mode(0);
+        assert(stage4_test_is_armed() && g_shutter_type == 1u);
+        /* Native mechanical stops this session, without changing saved S/A. */
+        g_shutter_type = 0u;
+        (void)stage4_test_reconcile_step();
+        stage4_test_apply_memory_mode(0);
+        assert(!stage4_test_is_armed() && g_shutter_type == 0u);
+        recall_test_slot(2);
+        recall_test_slot(0);
+        assert(stage4_test_is_armed() && g_shutter_type == 1u);
+        printf("[PASS 41/42] S/A intent survives stock shutter recall and busy retry\n");
+    }
+    /* T42: the native memory callback stores all three slots through the SD writer. */
+    {
+        mock_reset();
+        seed_full_valid_a6700(1);
+        assert(pilot_module_init(&api) == PILOT_STATUS_OK);
+        opts = stage4_test_get_options(&n_opt);
+        opts[0].value = 1; opts[0].on_change(&opts[0], NULL);
+        assert(stage4_test_is_armed());
+        stage4_test_save_memory_mode(1);
+        stage4_test_save_memory_mode(3);
+        stage4_test_flush_memory_changes();
+        assert(strcmp(g_last_toast, "MR 3: PreCap ON") == 0);
+        opts[0].value = 0; opts[0].on_change(&opts[0], NULL);
+        stage4_test_save_memory_mode(2);
+        stage4_test_flush_memory_changes();
+        assert(strcmp(g_last_toast, "MR 2: PreCap OFF") == 0);
+        assert(strstr(g_cfg_file, "\"memory_saved\": 7"));
+        assert(strstr(g_cfg_file, "\"memory_armed\": 5"));
+        char saved_cfg[sizeof(g_cfg_file)];
+        snprintf(saved_cfg, sizeof(saved_cfg), "%s", g_cfg_file);
+        mock_reset();
+        seed_full_valid_a6700(1);
+        g_shutter_type = 0u;
+        snprintf(g_cfg_file, sizeof(g_cfg_file), "%s", saved_cfg);
+        g_has_cfg = 1;
+        assert(pilot_module_init(&api) == PILOT_STATUS_OK);
+        recall_test_slot(1);
+        assert(stage4_test_is_armed() && g_shutter_type == 1u);
+        recall_test_slot(2);
+        assert(!stage4_test_is_armed() && g_shutter_type == 1u);
+        recall_test_slot(3);
+        assert(stage4_test_is_armed() && g_shutter_type == 1u);
+        recall_test_slot(0);
+        assert(!stage4_test_is_armed() && g_shutter_type == 1u);
+        printf("[PASS 42/42] Native registration callback, SD reload and independent recall for all three slots\n");
+    }
+    /* T43: Failure to install the backup notification guard keeps G OFF.
+     * Disable must reset the first branch even without any capture hooks. */
+    {
+        mock_reset();
+        seed_full_valid_a6700(1);
+        assert(pilot_module_init(&api) == PILOT_STATUS_OK);
+        opts = stage4_test_get_options(&n_opt);
+        g_fail_patch_va = CP_BACKUP_NOTIFY_SITE;
+        opts[0].value = 1; opts[0].on_change(&opts[0], NULL);
+        assert(!stage4_test_is_armed() && !stage4_test_hooks_installed());
+        assert(find_cp(0x0199EF90ull, 4u)->data[0] == 0u);
+        assert(strstr(g_log_buf, "CP_BACKUP_GUARD_FAIL") != NULL);
+        g_fail_patch_va = 0;
+        assert(pilot_precapture_prepare_disable_v1() == PILOT_STATUS_OK);
+        assert(memcmp(find_cp(CP_BACKUP_RAM_SITE, 4)->data, "\xc2\xf0\x38\xe8", 4) == 0);
+        assert(memcmp(find_cp(CP_BACKUP_NOTIFY_SITE, 4)->data, "\x44\xf6\x96\xe4", 4) == 0);
+        assert(memcmp(find_cp(CP_BACKUP_GUARD_BASE, CP_BACKUP_GUARD_SIZE)->data,
+                      CP_BACKUP_GUARD_BLOB, CP_BACKUP_GUARD_SIZE) == 0);
+        printf("[PASS 43/43] Backup guard failure held G OFF; disable restored both native calls\n");
+    }
+    /* T44: a confirmed ordinary-mode toggle survives reinitialization. */
+    {
+        mock_reset();
+        seed_full_valid_a6700(1);
+        assert(pilot_module_init(&api) == PILOT_STATUS_OK);
+        opts = stage4_test_get_options(&n_opt);
+        opts[0].value = 1; opts[0].on_change(&opts[0], NULL);
+        assert(stage4_test_is_armed());
+        assert(strstr(g_cfg_file, "\"normal_armed\": 1"));
+        char saved_cfg[sizeof(g_cfg_file)];
+        snprintf(saved_cfg, sizeof(saved_cfg), "%s", g_cfg_file);
+        mock_reset();
+        seed_full_valid_a6700(1);
+        g_shutter_type = 0u;
+        g_mode_dial = 2u;
+        snprintf(g_cfg_file, sizeof(g_cfg_file), "%s", saved_cfg);
+        g_has_cfg = 1;
+        assert(pilot_module_init(&api) == PILOT_STATUS_OK);
+        assert(!stage4_test_is_armed() && g_cp_write_cnt == 0 && g_cp_patch_cnt == 0);
+        g_recall_af = 1u;
+        stage4_test_apply_memory_mode(0);
+        assert(!stage4_test_is_armed() && g_shutter_type == 0u && g_cp_patch_cnt == 0u);
+        g_recall_af = 0u;
+        g_recall_menu = 1u;
+        stage4_test_apply_memory_mode(0);
+        assert(!stage4_test_is_armed() && g_cp_patch_cnt == 0u);
+        g_recall_menu = 0u;
+        find_cp(0x01685700ull, 24)->data[0] = 1u;
+        stage4_test_apply_memory_mode(0);
+        assert(!stage4_test_is_armed() && g_cp_patch_cnt == 0u);
+        find_cp(0x01685700ull, 24)->data[0] = 0u;
+        g_wbuf_served = 0;
+        stage4_test_apply_memory_mode(0);
+        assert(!stage4_test_is_armed() && g_cp_patch_cnt == 0u);
+        g_wbuf_served = 1;
+        g_press_during_backup_patch = 1;
+        stage4_test_apply_memory_mode(0);
+        assert(!stage4_test_is_armed() && stage4_test_hooks_installed());
+        assert(find_cp(0x0199EF90ull, 4)->data[0] == 0u);
+        g_press_during_backup_patch = 0;
+        g_recall_af = 0u;
+        stage4_test_apply_memory_mode(0);
+        assert(stage4_test_is_armed() && g_shutter_type == 1u);
+        assert(strcmp(g_cfg_file, saved_cfg) == 0);
+        opts = stage4_test_get_options(&n_opt);
+        opts[0].value = 0; opts[0].on_change(&opts[0], NULL);
+        assert(!stage4_test_is_armed() && strstr(g_cfg_file, "\"normal_armed\": 0"));
+        snprintf(saved_cfg, sizeof(saved_cfg), "%s", g_cfg_file);
+        mock_reset();
+        seed_full_valid_a6700(1);
+        g_shutter_type = 0u;
+        snprintf(g_cfg_file, sizeof(g_cfg_file), "%s", saved_cfg);
+        g_has_cfg = 1;
+        assert(pilot_module_init(&api) == PILOT_STATUS_OK);
+        recall_test_slot(0);
+        assert(!stage4_test_is_armed() && g_shutter_type == 0u && g_cp_patch_cnt == 0u);
+        printf("[PASS 44/45] S/A persists On/Off, delays for busy/unknown/late press, restores when idle\n");
+    }
+    {
+        const char *prefix = "{\"schema\":4,\"pre_time_idx\":3,\"trigger_idx\":0,"
+                             "\"limit_mode_idx\":0,\"headroom_idx\":0";
+        const char *suffix[] = { "}", ",\"normal_armed\":1", ",\"normal_armed\":1}",
+                                 ",\"normal_armed\":1} " };
+        for (size_t i = 0; i < sizeof(suffix) / sizeof(suffix[0]); ++i) {
+            mock_reset();
+            seed_full_valid_a6700(i != 2u);
+            g_has_cfg = 1;
+            g_has_safe_stop = i == 3u;
+            snprintf(g_cfg_file, sizeof(g_cfg_file), "%s%s", prefix, suffix[i]);
+            assert(pilot_module_init(&api) == PILOT_STATUS_OK);
+            recall_test_slot(0);
+            assert(!stage4_test_is_armed() && g_cp_patch_cnt == 0u && g_cp_write_cnt == 0u);
+        }
+        printf("[PASS 45/45] Legacy and incomplete configs, missing UIPC, and SAFE_STOP stay off\n");
+    }
+    {
+        mock_reset();
+        seed_full_valid_a6700(1);
+        assert(pilot_module_init(&api) == PILOT_STATUS_OK);
+        assert(stage4_test_precapture_view_status(1, PILOT_PRECAPTURE_HIDDEN) == PILOT_PRECAPTURE_HIDDEN);
+        opts = stage4_test_get_options(&n_opt);
+        opts[0].value = 1; opts[0].on_change(&opts[0], NULL);
+        int status = stage4_test_precapture_view_status(1, PILOT_PRECAPTURE_HIDDEN);
+        assert(status == PILOT_PRECAPTURE_STANDBY);
+        const int writes = g_cp_write_cnt;
+        const int patches = g_cp_patch_cnt;
+        g_recall_af = 1u;
+        assert(stage4_test_precapture_view_status(1, status) == PILOT_PRECAPTURE_STANDBY);
+        find_cp(0x0199176Cull, 48u)->data[0x0c] = 1u;
+        g_fail_all_cp_reads = 1;
+        assert(stage4_test_precapture_view_status(1, status) == PILOT_PRECAPTURE_STANDBY);
+        g_fail_all_cp_reads = 0;
+        status = stage4_test_precapture_view_status(1, status);
+        assert(status == PILOT_PRECAPTURE_BUFFERING);
+        assert(stage4_test_precapture_view_status(0, status) == PILOT_PRECAPTURE_HIDDEN);
+        g_view_full_press = 1u;
+        status = stage4_test_precapture_view_status(1, status);
+        assert(status == PILOT_PRECAPTURE_RECORDING);
+        g_view_full_press = 0u;
+        g_recall_af = 0u;
+        assert(stage4_test_precapture_view_status(1, status) == PILOT_PRECAPTURE_STANDBY);
+        assert(g_cp_write_cnt == writes && g_cp_patch_cnt == patches);
+        find_cp(0x0199176Cull, 48u)->data[0x0c] = 0u;
+        opts[0].value = 0; opts[0].on_change(&opts[0], NULL);
+        assert(stage4_test_precapture_view_status(1, status) == PILOT_PRECAPTURE_HIDDEN);
+        printf("[PASS 46/46] Live icons follow armed, actual buffering, recording, release and disable\n");
+    }
+    {
+        mock_reset();
+        seed_full_valid_a6700(1);
+        assert(pilot_module_init(&api) == PILOT_STATUS_OK);
+        opts = stage4_test_get_options(&n_opt);
+        opts[0].value = 1; opts[0].on_change(&opts[0], NULL);
+        assert(stage4_test_is_armed() && g_shutter_type == 1u);
+        recall_test_slot(3);
+        assert(!stage4_test_is_armed() && g_shutter_type == 1u);
+        recall_test_slot(0);
+        assert(stage4_test_is_armed() && g_shutter_type == 1u);
+
+        const char *broken[] = {
+            "{\"schema\":4,\"pre_time_idx\":3,\"trigger_idx\":0,"
+            "\"limit_mode_idx\":0,\"headroom_idx\":1,\"memory_saved\":7,\"memory_armed\":7",
+            "{\"schema\":4,\"pre_time_idx\":3,\"trigger_idx\":0,"
+            "\"limit_mode_idx\":0,\"headroom_idx\":1,\"memory_saved\":7,\"memory_armed\":7e0}",
+        };
+        for (size_t i = 0; i < sizeof(broken) / sizeof(broken[0]); ++i) {
+            mock_reset();
+            seed_full_valid_a6700(1);
+            g_has_cfg = 1;
+            snprintf(g_cfg_file, sizeof(g_cfg_file), "%s", broken[i]);
+            assert(pilot_module_init(&api) == PILOT_STATUS_OK);
+            recall_test_slot(1);
+            assert(!stage4_test_is_armed() && g_cp_patch_cnt == 0u);
+            assert(strcmp(g_cfg_file, broken[i]) == 0);
+        }
+        mock_reset();
+        seed_full_valid_a6700(1);
+        g_has_cfg = -1;
+        snprintf(g_cfg_file, sizeof(g_cfg_file), "%s", broken[0]);
+        assert(pilot_module_init(&api) == PILOT_STATUS_OK);
+        recall_test_slot(1);
+        assert(!stage4_test_is_armed() && strcmp(g_cfg_file, broken[0]) == 0);
+        printf("[PASS 47/47] Unregistered and damaged body presets fail closed without consuming ordinary intent\n");
+    }
+    {
+        mock_reset();
+        seed_full_valid_a6700(1);
+        assert(pilot_module_init(&api) == PILOT_STATUS_OK);
+        g_lose_gf0_ack = 1;
+        opts = stage4_test_get_options(&n_opt);
+        opts[0].value = 1; opts[0].on_change(&opts[0], NULL);
+        assert(!stage4_test_is_armed() && stage4_test_hooks_installed());
+        assert(find_cp(0x0199EF90ull, 4)->data[0] == 0x10u);
+        assert(find_cp(CP_HOOK_PREQUEUE_SITE, 4)->data[0] != 0xd5u);
+        assert(g_shutter_type == 1u);
+        const int patch_count = g_cp_patch_cnt;
+        opts[0].value = 1; opts[0].on_change(&opts[0], NULL);
+        assert(g_cp_patch_cnt == patch_count && stage4_test_hooks_installed());
+        assert(pilot_precapture_prepare_disable_v1() == PILOT_STATUS_CONFLICT);
+        assert(find_cp(CP_HOOK_PREQUEUE_SITE, 4)->data[0] != 0xd5u);
+        printf("[PASS 48/48] Lost CP acknowledgement retains hooks while enable gate is unconfirmed\n");
+    }
+    {
+        mock_reset();
+        seed_full_valid_a6700(1);
+        g_has_safe_stop = -1;
+        g_has_cfg = 1;
+        snprintf(g_cfg_file, sizeof(g_cfg_file),
+                 "{\"schema\":4,\"pre_time_idx\":3,\"trigger_idx\":0,"
+                 "\"limit_mode_idx\":0,\"headroom_idx\":1,\"normal_armed\":1}");
+        assert(pilot_module_init(&api) == PILOT_STATUS_OK);
+        recall_test_slot(0);
+        opts = stage4_test_get_options(&n_opt);
+        opts[0].value = 1; opts[0].on_change(&opts[0], NULL);
+        assert(!stage4_test_is_armed() && g_cp_patch_cnt == 0u && g_cp_write_cnt == 0u);
+        printf("[PASS 49/49] SAFE_STOP I/O failure keeps manual and automatic arming dormant\n");
+    }
+    {
+        mock_reset();
+        seed_full_valid_a6700(1);
+        assert(pilot_module_init(&api) == PILOT_STATUS_OK);
+        g_fail_tail_write = 1;
+        opts = stage4_test_get_options(&n_opt);
+        opts[0].value = 1; opts[0].on_change(&opts[0], NULL);
+        assert(!stage4_test_is_armed());
+        assert(find_cp(0x0199EF90ull, 4u)->data[0] == 0u);
+        g_fail_tail_write = 0;
+        opts[0].value = 1; opts[0].on_change(&opts[0], NULL);
+        assert(stage4_test_is_armed());
+        printf("[PASS 50/51] Failed RAW state write cannot open the CP gate\n");
+
+        mock_reset();
+        seed_full_valid_a6700(1);
+        assert(pilot_module_init(&api) == PILOT_STATUS_OK);
+        g_lose_patch_ack_va = CP_HOOK_PREQUEUE_SITE;
+        opts = stage4_test_get_options(&n_opt);
+        opts[0].value = 1; opts[0].on_change(&opts[0], NULL);
+        assert(!stage4_test_is_armed() && !stage4_test_hooks_installed());
+        assert(find_cp(CP_HOOK_PREQUEUE_SITE, 4u)->data[0] == 0xd5u);
+        printf("[PASS 51/51] Lost hook acknowledgement rolls back the branch that was actually written\n");
+    }
+    {
+        /* Reproduce the device trace: only the CP enable bit was cleared. */
+        mock_reset();
+        seed_full_valid_a6700(1);
+        assert(pilot_module_init(&api) == PILOT_STATUS_OK);
+        opts = stage4_test_get_options(&n_opt);
+        opts[0].value = 1; opts[0].on_change(&opts[0], NULL);
+        uint8_t *gate = find_cp(0x0199EF90ull, 4u)->data;
+        uint8_t *session = find_cp(0x01685700ull, 24u)->data;
+        find_cp(0x01986610ull, 4u)->data[0] = 2u;
+        gate[0] &= (uint8_t)~0x10u;
+        const int before = g_cp_write_cnt;
+        g_recall_af = 1u;
+        stage4_test_apply_memory_mode(0);
+        assert(g_cp_write_cnt == before && !(gate[0] & 0x10u));
+        g_recall_af = 0u;
+        session[0] = 1u;
+        stage4_test_apply_memory_mode(0);
+        assert(g_cp_write_cnt == before && !(gate[0] & 0x10u) && opts[0].value == 0);
+        session[0] = 0u;
+        stage4_test_apply_memory_mode(0);
+        assert((gate[0] & 0x10u) && opts[0].value == 1);
+        assert(strstr(g_cfg_file, "\"normal_armed\": 1"));
+        gate[0] &= (uint8_t)~0x10u;
+        const int after_repair = g_cp_write_cnt;
+        stage4_test_apply_memory_mode(0);
+        assert(g_cp_write_cnt == after_repair && opts[0].value == 0);
+        assert(stage4_test_precapture_view_status(1, PILOT_PRECAPTURE_STANDBY) == PILOT_PRECAPTURE_HIDDEN);
+        assert(strstr(g_log_buf, "PRECAP_GATE_LOST") && strstr(g_log_buf, "PRECAP_GATE_RECOVERED"));
+        printf("[PASS 52] Dropped CP bit hides ON, waits for capture to drain and recovers once\n");
+    }
+    {
+        mock_reset();
+        seed_full_valid_a6700(1);
+        assert(pilot_module_init(&api) == PILOT_STATUS_OK);
+        opts = stage4_test_get_options(&n_opt);
+        opts[0].value = 1; opts[0].on_change(&opts[0], NULL);
+        stage4_test_save_memory_mode(3);
+        /* Sony changes the shutter before the new MR dial value is published. */
+        g_shutter_type = 0u;
+        (void)stage4_test_reconcile_step();
+        assert(!stage4_test_is_armed() && strstr(g_cfg_file, "\"normal_armed\": 1"));
+        assert(strstr(g_cfg_file, "\"memory_armed\": 4"));
+        recall_test_slot(3);
+        assert(stage4_test_is_armed());
+        g_shutter_type = 0u;
+        (void)stage4_test_reconcile_step();
+        recall_test_slot(0);
+        assert(stage4_test_is_armed() && g_shutter_type == 1u);
+        printf("[PASS 53] An early mechanical-shutter change preserves S/A and MR3 intent\n");
+    }
+    {
+        mock_reset();
+        seed_full_valid_a6700(1);
+        g_has_cfg = 1;
+        snprintf(g_cfg_file, sizeof(g_cfg_file),
+                 "{\"schema\":4,\"pre_time_idx\":5,\"trigger_idx\":0,\"limit_mode_idx\":0,"
+                 "\"headroom_idx\":1,\"memory_saved\":7,\"memory_armed\":5,\"normal_armed\":1}");
+        assert(pilot_module_init(&api) == PILOT_STATUS_OK);
+        find_cp(0x01986610ull, 4u)->data[0] = 2u;
+        recall_test_slot(1);
+        assert(stage4_test_is_armed());
+        recall_test_slot(2);
+        assert(!stage4_test_is_armed());
+        recall_test_slot(3);
+        assert(stage4_test_is_armed());
+        g_mode_dial = 2u;
+        stage4_test_apply_memory_mode(0);
+        assert(stage4_test_is_armed());
+        printf("[PASS 54] MR1/2/3 and A recall use live quiescence despite nonzero completion payload\n");
+    }
+    {
+        mock_reset();
+        seed_full_valid_a6700(1);
+        assert(pilot_module_init(&api) == PILOT_STATUS_OK);
+        opts = stage4_test_get_options(&n_opt);
+        opts[0].value = 1; opts[0].on_change(&opts[0], NULL);
+        uint8_t *gate = find_cp(0x0199EF90ull, 4u)->data;
+        const uint8_t trigger = gate[1];
+        gate[0] &= (uint8_t)~0x10u;
+        gate[1] ^= 1u;
+        const int before = g_cp_write_cnt;
+        stage4_test_apply_memory_mode(0);
+        assert(g_cp_write_cnt == before && opts[0].value == 0);
+        gate[1] = trigger;
+        const uint8_t prohibited[4] = { 1u };
+        set_ap(0x08D9BCF0u, prohibited, sizeof(prohibited));
+        stage4_test_apply_memory_mode(0);
+        assert(g_cp_write_cnt == before && opts[0].value == 0);
+        printf("[PASS 55] Foreign gate bytes and Sony timeshift prohibition block automatic repair\n");
+    }
+    {
+        mock_reset();
+        seed_full_valid_a6700(1);
+        assert(pilot_module_init(&api) == PILOT_STATUS_OK);
+        opts = stage4_test_get_options(&n_opt);
+        opts[0].value = 1; opts[0].on_change(&opts[0], NULL);
+        uint8_t saved_gate[4];
+        memcpy(saved_gate, find_cp(0x0199EF90ull, 4u)->data, sizeof(saved_gate));
+        saved_gate[0] &= (uint8_t)~0x10u;
+        for (unsigned cycle = 0; cycle < 2; ++cycle) {
+            g_cp_region_cnt = 0;
+            g_ap_cnt = 0;
+            seed_full_valid_a6700(1);
+            uint8_t *gate = find_cp(0x0199EF90ull, 4u)->data;
+            memcpy(gate, saved_gate, sizeof(saved_gate));
+            /* Some stock frames were already admitted after wake. */
+            find_cp(0x0198AE7Cull, 56u)->data[0x1C] = 108u;
+            find_cp(0x01986610ull, 4u)->data[0] = 2u;
+            g_recall_af = 1u;
+            const int before = g_cp_write_cnt;
+            stage4_test_apply_memory_mode(0);
+            assert(!(gate[0] & 0x10u) && g_cp_write_cnt == before);
+            g_recall_af = 0u;
+            stage4_test_apply_memory_mode(0);
+            assert((gate[0] & 0x10u) && opts[0].value == 1);
+            assert(find_cp(CP_HOOKS_STATE_BASE, 512u)->data[0x144] == 108u);
+        }
+        assert(strstr(g_log_buf, "PRECAP_CP_RESTART"));
+        printf("[PASS 56] Two independently verified CP restarts restore hooks and seed a fresh RAW baseline\n");
+    }
+    {
+        mock_reset();
+        seed_full_valid_a6700(1);
+        g_mode_dial = 3u;
+        assert(pilot_module_init(&api) == PILOT_STATUS_OK);
+        opts = stage4_test_get_options(&n_opt);
+        opts[0].value = 1; opts[0].on_change(&opts[0], NULL);
+        /* The firmware can load the A shutter before publishing the A dial. */
+        g_shutter_type = 0u;
+        (void)stage4_test_reconcile_step();
+        assert(!stage4_test_is_armed());
+        g_mode_dial = 2u;
+        stage4_test_apply_memory_mode(0);
+        assert(stage4_test_is_armed() && g_shutter_type == 1u);
+        assert(strstr(g_cfg_file, "\"normal_armed\": 1"));
+        printf("[PASS 57] A change between ordinary dial positions recalls their shared PreCap preference\n");
+    }
+    {
+        mock_reset();
+        seed_full_valid_a6700(1);
+        assert(pilot_module_init(&api) == PILOT_STATUS_OK);
+        opts = stage4_test_get_options(&n_opt);
+        opts[0].value = 1; opts[0].on_change(&opts[0], NULL);
+        g_ignore_config_write = 1;
+        stage4_test_save_memory_mode(1);
+        assert(strstr(g_log_buf, "card readback failed"));
+        assert(strstr(g_cfg_file, "\"memory_saved\": 0"));
+        g_ignore_config_write = 0;
+        stage4_test_flush_memory_changes();
+        assert(strstr(g_cfg_file, "\"memory_saved\": 1"));
+        assert(strstr(g_cfg_file, "\"memory_armed\": 1"));
+        assert(strcmp(g_last_toast, "MR 1: PreCap ON") == 0);
+        printf("[PASS 58] An acknowledged but stale card write remains pending until verified\n");
+    }
+    {
+        mock_reset();
+        seed_full_valid_a6700(1);
+        assert(pilot_module_init(&api) == PILOT_STATUS_OK);
+        opts = stage4_test_get_options(&n_opt);
+        opts[0].value = 1; opts[0].on_change(&opts[0], NULL);
+        stage4_test_save_memory_mode(3);
+        char registered[sizeof(g_cfg_file)];
+        snprintf(registered, sizeof(registered), "%s", g_cfg_file);
+        assert(strstr(registered, "\"memory_armed\": 4") && strstr(registered, "\"normal_armed\": 1"));
+        recall_test_slot(3);
+        opts[0].value = 0; opts[0].on_change(&opts[0], NULL);
+        assert(!stage4_test_is_armed() && strcmp(registered, g_cfg_file) == 0);
+        g_mode_dial = 2u; /* A in the model; the old raw-event field remains zero. */
+        stage4_test_apply_memory_mode(0);
+        assert(stage4_test_is_armed());
+        recall_test_slot(3);
+        assert(stage4_test_is_armed());
+        assert(strstr(g_log_buf, "dial=7 slot=3 saved=1 requested=1 active=1"));
+        printf("[PASS 59] MR3 registers ON and its temporary toggle leaves the saved MR and A settings intact\n");
+
+        mock_reset();
+        seed_full_valid_a6700(1);
+        snprintf(g_cfg_file, sizeof(g_cfg_file), "%s", registered);
+        g_has_cfg = 1;
+        g_have_dial_getter = 0;
+        assert(pilot_module_init(&api) == PILOT_STATUS_OK);
+        recall_test_slot(3);
+        assert(!stage4_test_is_armed() && g_cp_write_cnt == 0 && g_cp_patch_cnt == 0);
+        assert(strstr(g_log_buf, "MEMORY_DIAL_UNAVAILABLE"));
+        printf("[PASS 60] No automatic writes if the native mode accessor cannot be verified\n");
+    }
+    {
+        mock_reset();
+        seed_full_valid_a6700(1);
+        g_has_cfg = 1;
+        snprintf(g_cfg_file, sizeof(g_cfg_file),
+                 "{\"schema\":4,\"pre_time_idx\":3,\"trigger_idx\":0,"
+                 "\"limit_mode_idx\":0,\"headroom_idx\":1,\"normal_armed\":1}");
+        assert(pilot_module_init(&api) == PILOT_STATUS_OK);
+        uint8_t *gate = find_cp(0x0199EF90ull, 4u)->data;
+        g_boot_icon_drawn = 0;
+        g_recall_s1 = 1u;
+        const int patches = g_cp_patch_cnt;
+        stage4_test_apply_memory_mode(0);
+        assert(!stage4_test_is_armed() && !(gate[0] & 0x10u) && g_cp_patch_cnt == patches);
+        g_recall_s1 = 0u;
+        stage4_test_apply_memory_mode(0);
+        assert(!stage4_test_is_armed() && !(gate[0] & 0x10u));
+        g_recall_s1 = 1u;
+        g_boot_icon_drawn = 1;
+        stage4_test_apply_memory_mode(0);
+        assert(!stage4_test_is_armed() && !(gate[0] & 0x10u));
+        g_recall_s1 = 0u;
+        stage4_test_apply_memory_mode(0);
+        assert(stage4_test_is_armed() && (gate[0] & 0x10u));
+        printf("[PASS 61] Startup restore waits for S1 release and the live-view icon\n");
+    }
+    printf("\nALL ASAN+UBSAN STAGE-4 CONTROLLER TESTS PASSED!\n");
     return 0;
 }

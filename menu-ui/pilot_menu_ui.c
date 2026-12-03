@@ -8,6 +8,7 @@
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
@@ -41,6 +42,12 @@
 #define PILOT_PAGE_STACK_MAX 8u
 
 /* ILCE-6700 2.00 appFw.so offsets */
+#define APPFW_GOT_ISNAV_TABLE 0x4E5B430ull
+#define APPFW_293_GENERIC_OPEN_OFF 0x29EAB8Cull
+#define PILOT_GENERIC_OPEN_SKIP 0x42Bu
+#define APPFW_293_CURSOR_OBJ_OFF 0x11B38ull
+#define APPFW_CAMERA_LANGUAGE_OFF 0x08D38A0Cull
+#define SONY_LANGUAGE_ZH_SIMPLIFIED 0x19u
 #define APPFW_GOT_MENU_TABLE 0x4EA8A68ull
 #define APPFW_MENU_TABLE_OFF 0x44B8AB0ull
 #define APPFW_MENU_TABLE_SIZE 0xF908ull
@@ -100,42 +107,7 @@
 #define APPFW_GET_CUR_CHOICE_OFF 0x2F732F0ull
 #define PILOT_CHOICE_NONE 0x23C2u
 
-/* Camera system language read-only getter (prop 0x05EA setting_language) */
-#define APPFW_LANG_GETTER_OFF 0x02F79714ull
-#define APPFW_LANG_BSS_FALLBACK_OFF 0x08D38A0Cull
-#define SONY_LANG_ZH_SIMPLIFIED 0x19u
-#define APPFW_MENU_ITEM_IS_NAVIGABLE_OFF 0x22DC8BCull
-#define APPFW_MENU_ITEM_OPEN_OFF 0x22DC94Cull
-#define APPFW_MENU_ITEM_RESOLVE_SCREEN_OFF 0x22DC288ull
-/* scr7001_1004 low-level "open a screen by sid" primitive (0x29eab8c).  Native
- * confirm's LEAF branch (is_nav==0) reaches it via:
- *   sid = resolve_screen(id);  if sid not {0x42b,0x11e}:
- *   generic_open(ctrl, &{u32 sid, ..0}, &{0x42b,..}, &{0x42b,..}).
- * It dispatches on the per-view model *(ctrl+0x11b28) vtable[0/1] keyed by the
- * cursor ctrl+0x11b20, presenting `sid` through the page table — which is how
- * our already-hooked 0x1c3/0x293 factories render.  Pilot rows only ever fail at
- * the global is_nav(id) gate (our 0x1F00 collides with a native BRANCH id), so
- * we bypass that gate by calling generic_open directly with our computed sid.
- * 0x42b in the two trailing arg structs means "no second/third screen". */
-#define APPFW_293_GENERIC_OPEN_OFF 0x29EAB8Cull
-#define PILOT_GENERIC_OPEN_SKIP 0x42Bu
-/* scr7001_1004 embedded list-cursor object + commit primitives.  The native
- * RIGHT handler (0x29eb148) does `x0 = ctrl + 0x11b38; bl 0x2185b98`, proving
- * the row cursor lives INSIDE the controller at +0x11b38 and that a cursor
- * move (cursor_next/cursor_prev) is what commits firmware's internal
- * "current item" global.  On fresh list entry nothing commits that global, so
- * the FIRST confirm rebuilds its open-context from a stale cur_item and
- * re-opens the list (0x293) instead of the detail (0x1c3).  Within the cursor
- * obj: u32 row index at +328, u32 row count at +336. */
-#define APPFW_293_CURSOR_OBJ_OFF 0x11B38ull
-#define APPFW_CURSOR_NEXT_OFF 0x2185B98ull
-#define APPFW_CURSOR_PREV_OFF 0x2185B00ull
-#define APPFW_CURSOR_IDX_OFF 328ull
-#define APPFW_CURSOR_COUNT_OFF 336ull
-/* GOT the is_nav(0x22DC8BC)/resolve wrappers load their runtime menu-table
- * object from: `adrp 0x4E5B000; ldr x1,[x1,#1072]` => GOT vaddr 0x4E5B430,
- * which relocates to the table object base at static 0x4B4DBD0. */
-#define APPFW_GOT_ISNAV_TABLE 0x4E5B430ull
+
 
 #define APPFW_GOT_SET_STRING_RID 0x4F1FE98ull
 #define APPFW_GOT_SET_STRING_CSTR 0x4F1F010ull
@@ -234,6 +206,7 @@ static const uint32_t g_text_layout_indices[PILOT_TEXT_SLOTS_MAX] = {
 static const PilotApi *g_api;
 static uintptr_t g_appfw_base;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+static int g_menu_language = PILOT_UI_LANG_EN;
 static int g_installed;
 
 static const PilotUiPage *g_active_page = &g_pilot_root_page;
@@ -398,6 +371,17 @@ static PilotStatus patch_got_ptr(uintptr_t got_addr, uintptr_t expected,
                                sizeof(uintptr_t));
 }
 
+#include "pilot_ui_photo_key.inc"
+static int camera_menu_language(void)
+{
+    uint32_t raw;
+    if (g_api && g_appfw_base && g_api->memory_read &&
+        g_api->memory_read(g_appfw_base + APPFW_CAMERA_LANGUAGE_OFF, &raw, sizeof(raw)) == PILOT_STATUS_OK &&
+        raw == SONY_LANGUAGE_ZH_SIMPLIFIED)
+        return PILOT_UI_LANG_ZH;
+    return PILOT_UI_LANG_EN;
+}
+
 static PilotStatus read_appfw_bytes(uintptr_t addr, void *out, size_t len)
 {
     size_t off = 0;
@@ -415,6 +399,8 @@ static PilotStatus read_appfw_bytes(uintptr_t addr, void *out, size_t len)
 }
 
 #include "pilot_ui_option_2a7.inc"
+#include "pilot_ui_native_shortcuts.inc"
+#include "pilot_ui_memory.inc"
 #include "pilot_ui_busy_260.inc"
 
 static void hide_layout_item(uint8_t *layout, uint32_t index)
@@ -598,13 +584,25 @@ static int write_pilot_file_fsys(const char *path, const char *data, size_t len)
 
 static int write_modules_json_fsys(void)
 {
-    char json[2048];
+    char json[2048], prior[2048], verify[2048];
     if (!format_modules_json(json, sizeof(json)))
         return 0;
-    char path[64];
+    char path[64], backup[64];
     ensure_pilot_drive_letter();
     snprintf(path, sizeof(path), "%c:/pilot/modules.json", g_pilot_drive_letter);
-    return write_pilot_file_fsys(path, json, strlen(json));
+    snprintf(backup, sizeof(backup), "%c:/pilot/modules.json.rollback", g_pilot_drive_letter);
+    if (!read_pilot_file_fsys(path, prior, sizeof(prior)) || strlen(prior) >= sizeof(prior) - 1u)
+        return 0;
+    if (!write_pilot_file_fsys(backup, prior, strlen(prior)) ||
+        !read_pilot_file_fsys(backup, verify, sizeof(verify)) || strcmp(prior, verify))
+        return 0;
+    if (write_pilot_file_fsys(path, json, strlen(json)) &&
+        read_pilot_file_fsys(path, verify, sizeof(verify)) && !strcmp(json, verify))
+        return 1;
+    if (!write_pilot_file_fsys(path, prior, strlen(prior)) ||
+        !read_pilot_file_fsys(path, verify, sizeof(verify)) || strcmp(prior, verify))
+        ui_log("PILOT_UI_ERR primary modules.json uncertain; recovery copy is modules.json.rollback");
+    return 0;
 }
 
 static int read_modules_json_fsys(char *buf, size_t cap)
@@ -615,138 +613,9 @@ static int read_modules_json_fsys(char *buf, size_t cap)
     return read_pilot_file_fsys(path, buf, cap);
 }
 
-static PilotMenuLangMode g_menu_lang_mode = PILOT_LANG_MODE_AUTO;
-static PilotMenuLang g_menu_lang = PILOT_LANG_EN;
-static uintptr_t g_camera_lang_addr;
-static int g_camera_lang_addr_resolved;
-static int g_lang_sync_depth;
-
 static const PilotMenuStrings *ui_str(void)
 {
-    return pilot_menu_get_strings(g_menu_lang);
-}
-
-static uintptr_t resolve_camera_lang_addr(void)
-{
-    if (g_camera_lang_addr_resolved)
-        return g_camera_lang_addr;
-    if (!g_appfw_base || !g_api || !g_api->memory_read)
-        return 0u;
-
-    g_camera_lang_addr_resolved = 1;
-    uintptr_t fallback = g_appfw_base + APPFW_LANG_BSS_FALLBACK_OFF;
-    uint32_t insns[8];
-    uintptr_t fn_addr = g_appfw_base + APPFW_LANG_GETTER_OFF;
-    if (g_api->memory_read(fn_addr, insns, sizeof(insns)) != PILOT_STATUS_OK) {
-        g_camera_lang_addr = fallback;
-        return g_camera_lang_addr;
-    }
-
-    uint32_t i0 = insns[0];
-    if ((i0 & 0x9F00001Fu) != 0x90000000u) {
-        g_camera_lang_addr = fallback;
-        return g_camera_lang_addr;
-    }
-    uint32_t immlo = (i0 >> 29) & 0x3u;
-    uint32_t immhi = (i0 >> 5) & 0x7FFFFu;
-    int64_t imm21 = (int64_t)((immhi << 2) | immlo);
-    if (imm21 & (1LL << 20))
-        imm21 |= ~((1LL << 21) - 1);
-    uint64_t addr = ((uint64_t)fn_addr & ~0xFFFull) + (uint64_t)(imm21 << 12);
-
-    int saw_ret = 0;
-    for (size_t k = 1; k < 8u; ++k) {
-        uint32_t w = insns[k];
-        if (w == 0xD65F03C0u) {
-            saw_ret = 1;
-            break;
-        }
-        if ((w & 0xFF8003FFu) == 0x91000000u) {
-            uint32_t imm12 = (w >> 10) & 0xFFFu;
-            uint32_t sh = (((w >> 22) & 0x3u) == 1u) ? 12u : 0u;
-            addr += ((uint64_t)imm12 << sh);
-        } else {
-            break;
-        }
-    }
-
-    if (saw_ret && addr >= g_appfw_base &&
-        addr < g_appfw_base + 0x10000000ull) {
-        g_camera_lang_addr = (uintptr_t)addr;
-    } else {
-        g_camera_lang_addr = fallback;
-    }
-
-    char msg[112];
-    snprintf(msg, sizeof(msg),
-             "PILOT_UI_CAM_LANG_ADDR off=0x%llx decoded=%d",
-             (unsigned long long)(g_camera_lang_addr - g_appfw_base),
-             (g_camera_lang_addr != fallback || saw_ret) ? 1 : 0);
-    ui_log(msg);
-    return g_camera_lang_addr;
-}
-
-static PilotMenuLang detect_camera_language(uint32_t *raw_out)
-{
-    uint32_t raw = 0u;
-    uintptr_t addr = resolve_camera_lang_addr();
-    if (addr && g_api && g_api->memory_read &&
-        g_api->memory_read(addr, &raw, sizeof(raw)) == PILOT_STATUS_OK) {
-        if (raw_out)
-            *raw_out = raw;
-        return (raw == SONY_LANG_ZH_SIMPLIFIED) ? PILOT_LANG_ZH : PILOT_LANG_EN;
-    }
-    if (raw_out)
-        *raw_out = 0xFFFFFFFFu;
-    return PILOT_LANG_EN;
-}
-
-static PilotMenuLang effective_lang_for_mode(PilotMenuLangMode mode,
-                                             uint32_t *raw_out)
-{
-    if (mode == PILOT_LANG_MODE_EN) {
-        if (raw_out)
-            *raw_out = 0u;
-        return PILOT_LANG_EN;
-    }
-    if (mode == PILOT_LANG_MODE_ZH) {
-        if (raw_out)
-            *raw_out = SONY_LANG_ZH_SIMPLIFIED;
-        return PILOT_LANG_ZH;
-    }
-    return detect_camera_language(raw_out);
-}
-
-static void load_lang_config_fsys(void)
-{
-    g_menu_lang_mode = PILOT_LANG_MODE_AUTO;
-    char path[96];
-    char buf[128];
-    ensure_pilot_drive_letter();
-    snprintf(path, sizeof(path),
-             "%c:/pilot/modules/pilot_menu_ui/config.txt",
-             g_pilot_drive_letter);
-    if (!read_pilot_file_fsys(path, buf, sizeof(buf)))
-        return;
-    const char *p = strstr(buf, "lang=");
-    if (!p)
-        return;
-    PilotMenuLangMode parsed = PILOT_LANG_MODE_AUTO;
-    if (pilot_menu_parse_lang_mode(p + 5, &parsed))
-        g_menu_lang_mode = parsed;
-}
-
-static int save_lang_config_fsys(PilotMenuLangMode mode)
-{
-    char path[96];
-    char buf[32];
-    size_t idx = ((size_t)mode < (size_t)PILOT_LANG_MODE_COUNT) ? (size_t)mode : 0u;
-    ensure_pilot_drive_letter();
-    snprintf(path, sizeof(path),
-             "%c:/pilot/modules/pilot_menu_ui/config.txt",
-             g_pilot_drive_letter);
-    snprintf(buf, sizeof(buf), "lang=%s\n", k_pilot_lang_mode_codes[idx]);
-    return write_pilot_file_fsys(path, buf, strlen(buf));
+    return &k_pilot_menu_strings[__atomic_load_n(&g_menu_language, __ATOMIC_ACQUIRE)];
 }
 
 static int read_json_str_field(const char *json, const char *key,
@@ -791,10 +660,7 @@ static int read_module_meta_fsys(const char *module_name,
     if (strncmp(base, "pilot_", 6) == 0)
         snprintf(base_no_pilot, sizeof(base_no_pilot), "%.57s", base + 6);
 
-    const char *lang_code =
-        k_pilot_lang_codes[((size_t)g_menu_lang < (size_t)PILOT_LANG_COUNT)
-                               ? (size_t)g_menu_lang
-                               : 0u];
+    const char *lang_code = __atomic_load_n(&g_menu_language, __ATOMIC_ACQUIRE) == PILOT_UI_LANG_ZH ? "zh" : "en";
     char title_lang_key[24];
     char desc_lang_key1[24];
     char desc_lang_key2[24];
@@ -1009,42 +875,6 @@ static PilotModDescReg *find_module_desc_reg(const char *module_name);
 static PilotModTitleReg *find_module_title_reg(const char *module_name);
 static const PilotUiPage *build_module_opt_list_page(void *user);
 static void bind_list_page_to_layout(const PilotUiPage *page);
-static void on_lang_option_changed(PilotUiOption *opt, void *user);
-
-static PilotUiOption g_menu_ui_options[1] = {
-    {
-        .label = "Language",
-        .kind = PILOT_UI_OPT_ENUM,
-        .value = PILOT_LANG_MODE_AUTO,
-        .choices = k_pilot_menu_strings[PILOT_LANG_EN].lang_choices,
-        .choice_count = PILOT_LANG_MODE_COUNT,
-        .on_change = on_lang_option_changed,
-    },
-};
-
-static PilotUiOptionHelp g_menu_ui_helps[1] = {
-    {
-        .desc = NULL,
-        .choice_descs = NULL,
-        .choice_desc_count = PILOT_LANG_MODE_COUNT,
-        .extra_hint = NULL,
-    },
-};
-
-static void sync_menu_ui_own_strings(void)
-{
-    const PilotMenuStrings *s = ui_str();
-    g_menu_ui_options[0].label = s->lang_option_label;
-    g_menu_ui_options[0].choices = s->lang_choices;
-    g_menu_ui_options[0].choice_count = PILOT_LANG_MODE_COUNT;
-    g_menu_ui_options[0].value = (int32_t)g_menu_lang_mode;
-
-    g_menu_ui_helps[0].desc = s->lang_option_help;
-    g_menu_ui_helps[0].choice_descs = s->lang_choice_helps;
-    g_menu_ui_helps[0].choice_desc_count = PILOT_LANG_MODE_COUNT;
-    g_menu_ui_helps[0].extra_hint = s->lang_extra_hint;
-}
-
 static void refresh_active_list_sprites(void)
 {
     if (!g_in_pilot_293 || !g_active_page)
@@ -1072,7 +902,6 @@ static void refresh_all_ui_language(void)
 {
     const PilotMenuStrings *s = ui_str();
     g_pilot_version_page.title = s->version_title;
-    sync_menu_ui_own_strings();
     if (g_pilot_root_page.component_count > 0u)
         g_root_components[0].label = s->version_title;
     for (size_t i = 0; i < g_mod_count && i + 1u < PILOT_LIST_ITEMS_MAX; ++i) {
@@ -1116,89 +945,10 @@ static void refresh_all_ui_language(void)
     refresh_active_list_sprites();
 }
 
-static void notify_lang_callbacks_unlocked(PilotMenuLang lang)
-{
-    PilotUiLangChangeCb cbs[PILOT_LIST_ITEMS_MAX];
-    void *users[PILOT_LIST_ITEMS_MAX];
-    size_t n = 0u;
-
-    pthread_mutex_lock(&g_lock);
-    for (size_t i = 0; i < g_lang_cb_registry_count && n < PILOT_LIST_ITEMS_MAX; ++i) {
-        if (g_lang_cb_registry[i].active && g_lang_cb_registry[i].cb) {
-            cbs[n] = g_lang_cb_registry[i].cb;
-            users[n] = g_lang_cb_registry[i].user;
-            ++n;
-        }
-    }
-    pthread_mutex_unlock(&g_lock);
-
-    for (size_t i = 0; i < n; ++i)
-        cbs[i]((int)lang, users[i]);
-}
-
-static int sync_effective_language(int notify_cbs)
-{
-    if (g_lang_sync_depth > 0)
-        return 0;
-    uint32_t raw_cam = 0u;
-    PilotMenuLang next = effective_lang_for_mode(g_menu_lang_mode, &raw_cam);
-    if (next == g_menu_lang)
-        return 0;
-
-    g_lang_sync_depth++;
-    g_menu_lang = next;
-    char msg[112];
-    snprintf(msg, sizeof(msg),
-             "PILOT_UI_LANG_SYNC mode=%s cam=0x%x lang=%s",
-             k_pilot_lang_mode_codes[(size_t)g_menu_lang_mode < PILOT_LANG_MODE_COUNT
-                                         ? (size_t)g_menu_lang_mode
-                                         : 0u],
-             raw_cam,
-             k_pilot_lang_codes[(size_t)next < PILOT_LANG_COUNT ? (size_t)next : 0u]);
-    ui_log(msg);
-
-    if (notify_cbs)
-        notify_lang_callbacks_unlocked(next);
-    refresh_all_ui_language();
-    g_lang_sync_depth--;
-    return 1;
-}
-
-static void on_lang_option_changed(PilotUiOption *opt, void *user)
-{
-    (void)user;
-    if (!opt)
-        return;
-    PilotMenuLangMode mode =
-        ((size_t)opt->value < (size_t)PILOT_LANG_MODE_COUNT)
-            ? (PilotMenuLangMode)opt->value
-            : PILOT_LANG_MODE_AUTO;
-    g_menu_lang_mode = mode;
-    (void)save_lang_config_fsys(mode);
-
-    uint32_t raw_cam = 0u;
-    PilotMenuLang next = effective_lang_for_mode(mode, &raw_cam);
-    int changed = (next != g_menu_lang);
-    g_menu_lang = next;
-
-    if (changed) {
-        g_lang_sync_depth++;
-        notify_lang_callbacks_unlocked(next);
-        g_lang_sync_depth--;
-    }
-    refresh_all_ui_language();
-
-    char msg[96];
-    snprintf(msg, sizeof(msg), "PILOT_UI_LANG mode=%s cam=0x%x lang=%s",
-             k_pilot_lang_mode_codes[(size_t)mode], raw_cam,
-             k_pilot_lang_codes[(size_t)next]);
-    ui_log(msg);
-}
-
 static const PilotUiPage *build_root_page(void *user)
 {
     (void)user;
-    (void)sync_effective_language(1);
+
     const PilotMenuStrings *s = ui_str();
     g_pilot_version_page.title = s->version_title;
     if (!g_mods_loaded) {
@@ -1527,9 +1277,25 @@ static PilotModDescReg *find_module_desc_reg(const char *module_name)
 __attribute__((visibility("default")))
 int pilot_ui_get_language_v1(void)
 {
-    if (g_installed)
-        (void)sync_effective_language(1);
-    return (int)g_menu_lang;
+    return camera_menu_language();
+}
+
+static void refresh_menu_language(void)
+{
+    const int lang = camera_menu_language();
+    if (__atomic_exchange_n(&g_menu_language, lang, __ATOMIC_ACQ_REL) == lang)
+        return;
+
+    PilotLangCbReg callbacks[PILOT_LIST_ITEMS_MAX];
+    pthread_mutex_lock(&g_lock);
+    const size_t count = g_lang_cb_registry_count;
+    memcpy(callbacks, g_lang_cb_registry, count * sizeof(callbacks[0]));
+    pthread_mutex_unlock(&g_lock);
+    for (size_t i = 0; i < count; ++i) {
+        if (callbacks[i].active && callbacks[i].cb)
+            callbacks[i].cb(lang, callbacks[i].user);
+    }
+    refresh_all_ui_language();
 }
 
 __attribute__((visibility("default")))
@@ -1605,7 +1371,7 @@ static void format_option_list_value(char *val_out, size_t val_cap,
     const PilotMenuStrings *s = ui_str();
     if (opt->kind == PILOT_UI_OPT_BOOL) {
         snprintf(val_out, val_cap, "%s", opt->value ? s->toggle_on : s->toggle_off);
-    } else if (opt->kind == PILOT_UI_OPT_ENUM) {
+    } else if (opt->kind == PILOT_UI_OPT_ENUM || opt->kind == PILOT_UI_OPT_CYCLE) {
         const char *val = "?";
         if (opt->choices && opt->choice_count > 0u) {
             size_t ci = (opt->value >= 0 && (size_t)opt->value < opt->choice_count)
@@ -1628,9 +1394,7 @@ static const PilotUiPage *build_module_opt_list_page(void *user)
     if (mod_idx >= g_mod_count)
         return &g_pilot_root_page;
 
-    (void)sync_effective_language(1);
     const PilotMenuStrings *s = ui_str();
-    sync_menu_ui_own_strings();
 
     PilotModOptReg *reg = find_module_opt_reg(g_mod_names[mod_idx]);
     size_t count = 0u;
@@ -2009,6 +1773,13 @@ PilotStatus pilot_ui_set_rid_override_v1(uint32_t rid, const char *text)
 
 static void pilot_set_string_rid_hook(void *sprite, uint32_t rid)
 {
+    const char *label = native_shortcut_label(rid);
+    if (rid == PILOT_RID_MEMORY_PRECAPTURE)
+        label = camera_menu_language() == PILOT_UI_LANG_ZH ? "预拍启用" : "PreCap ON";
+    if (label && g_orig_set_string_cstr) {
+        g_orig_set_string_cstr(sprite, label);
+        return;
+    }
     if (g_orig_set_string_cstr) {
         if (rid == PILOT_BUSY_MSG_RID && pilot_busy_is_active()) {
             char msg[160];
@@ -2287,11 +2058,12 @@ static void pilot_293_view_update_hook(void *view, uint32_t flag)
 static void *pilot_292_ctrl_factory_hook(void *buf, void *arg1, void *arg2,
                                          void *arg3, uint32_t arg4)
 {
+    refresh_menu_language();
     /* Entering main menu (0x292) — e.g. pressing MENU from LiveView after
      * shutter-aborting out of 0x2A7/0x1C3, or backing out of 0x293 — always
      * invalidates any pending submenu return state so the next 0x293
      * ctrl_factory builds its focus tree for the full Pilot root. */
-    (void)sync_effective_language(1);
+
     pilot_clear_list_return();
     g_pending_list_page = NULL;
     g_pilot_detail_active = 0;
@@ -2330,7 +2102,7 @@ static void *pilot_293_ctrl_factory_hook(void *buf, void *arg1, void *arg2,
         uint32_t *row_p = get_row ? get_row() : NULL;
         uint32_t *item_p = get_item ? get_item() : NULL;
         if (grp_p && *grp_p == PILOT_GROUP_ID) {
-            (void)sync_effective_language(1);
+
             int drill_down = (g_pending_list_page != NULL);
             int returning = (g_return_list_pending != 0);
             g_in_pilot_293 = 1;
@@ -2660,11 +2432,13 @@ static int pilot_handle_opt_list_click(void *ctrl, size_t row_idx)
                                   help, on_off_choices, 2u, cur))
             return 1;
         opt->value = opt->value ? 0 : 1;
-    } else if (opt->kind == PILOT_UI_OPT_ENUM && opt->choice_count > 0u) {
+    } else if ((opt->kind == PILOT_UI_OPT_ENUM || opt->kind == PILOT_UI_OPT_CYCLE) &&
+               opt->choice_count > 0u) {
         uint32_t cur = (opt->value >= 0 && (size_t)opt->value < opt->choice_count)
                            ? (uint32_t)opt->value
                            : 0u;
-        if (pilot_open_2a7_picker(ctrl, mod_idx, row_idx,
+        if (opt->kind == PILOT_UI_OPT_ENUM &&
+            pilot_open_2a7_picker(ctrl, mod_idx, row_idx,
                                   opt->label ? opt->label : s->option_default,
                                   help, opt->choices, opt->choice_count, cur))
             return 1;
@@ -2860,18 +2634,42 @@ static uint32_t pilot_1c3_confirm_hook(void *ctrl, void *ev)
                            APPFW_CURSOR_GET_INDEX_OFF))(cursor);
         if (index == 7u) {
             if (g_detail_module_index >= 0 &&
+                (size_t)g_detail_module_index < PILOT_LIST_ITEMS_MAX &&
                 (size_t)g_detail_module_index < g_mod_count) {
                 size_t idx = (size_t)g_detail_module_index;
+                const int precapture = !strcmp(g_mod_names[idx], "pilot_precapture_ctrl.so");
+                const int stopping_precapture = g_mod_enabled[idx] && precapture;
+                if (stopping_precapture) {
+                    PilotPrecapPrepareDisableFn prepare =
+                        (PilotPrecapPrepareDisableFn)dlsym(RTLD_DEFAULT,
+                            PILOT_PRECAP_PREPARE_DISABLE_SYMBOL);
+                    if ((prepare && prepare() != PILOT_STATUS_OK) ||
+                        (!prepare && find_module_opt_reg(g_mod_names[idx]))) {
+                        g_slot_strings[0] = "Wait, then retry";
+                        if (g_orig_set_string_cstr && g_status_text_sprite)
+                            g_orig_set_string_cstr(g_status_text_sprite, g_slot_strings[0]);
+                        return 1u;
+                    }
+                }
                 g_mod_enabled[idx] = !g_mod_enabled[idx];
                 int saved = write_modules_json_fsys();
                 if (!saved) {
                     g_mod_enabled[idx] = !g_mod_enabled[idx];
-                    ui_log("PILOT_UI_ERR modules.json write failed; toggle reverted");
+                    const int zh = camera_menu_language() == PILOT_UI_LANG_ZH;
+                    g_slot_strings[0] = stopping_precapture
+                        ? (zh ? "本次已停用，开机配置未确认" : "Stopped now. Boot state unconfirmed.")
+                        : (zh ? "开机配置未确认" : "Boot state unconfirmed.");
+                    if (g_orig_set_string_cstr && g_status_text_sprite)
+                        g_orig_set_string_cstr(g_status_text_sprite, g_slot_strings[0]);
+                    ui_log("PILOT_UI_ERR modules.json boot state not confirmed");
                     return 1u;
                 }
                 refresh_module_ui_strings(idx);
                 g_toggle_string = g_mod_toggle_bufs[idx];
-                g_slot_strings[0] = g_mod_status_bufs[idx];
+                g_slot_strings[0] = stopping_precapture
+                    ? (camera_menu_language() == PILOT_UI_LANG_ZH ? "本次已停用，下次开机不加载"
+                                                                : "Stopped now. Disabled at boot.")
+                    : g_mod_status_bufs[idx];
                 const char *en_val = g_mod_enabled[idx]
                                          ? ui_str()->toggle_on
                                          : ui_str()->toggle_off;
@@ -2891,8 +2689,7 @@ static uint32_t pilot_1c3_confirm_hook(void *ctrl, void *ev)
                         g_orig_set_string_cstr(g_toggle_text_sprite,
                                                g_toggle_string);
                     if (g_status_text_sprite)
-                        g_orig_set_string_cstr(g_status_text_sprite,
-                                               g_mod_status_bufs[idx]);
+                        g_orig_set_string_cstr(g_status_text_sprite, g_slot_strings[0]);
                 }
                 if (g_active_1c3_view && g_orig_view_update_1c3)
                     g_orig_view_update_1c3(g_active_1c3_view, 1u);
@@ -3196,12 +2993,8 @@ static PilotStatus install_pilot_menu_ui(void)
                         (uintptr_t)pilot_1c3_confirm_hook);
 
     /* 6. Register group 0x535 and item IDs in non-setting runtime tree */
-    load_lang_config_fsys();
-    (void)resolve_camera_lang_addr();
-    g_menu_lang = effective_lang_for_mode(g_menu_lang_mode, NULL);
+    __atomic_store_n(&g_menu_language, camera_menu_language(), __ATOMIC_RELEASE);
     refresh_all_ui_language();
-    (void)register_options_locked("pilot_menu_ui.so", g_menu_ui_options, 1u);
-    (void)register_option_help_locked("pilot_menu_ui.so", g_menu_ui_helps, 1u);
     g_tree_entry.group_id = PILOT_GROUP_ID;
     g_tree_entry.desc_ptr = (uintptr_t)g_desc;
     g_active_page = resolve_page(&g_pilot_root_page);
@@ -3237,9 +3030,11 @@ static PilotStatus install_pilot_menu_ui(void)
     }
 
     (void)install_pilot_option_2a7();
+    (void)install_native_shortcut_hooks();
+    bind_memory_saved_confirmation();
     install_pilot_lv_ui();
 
-    ui_log("PILOT_UI_READY group=0x535 list=0x293 detail=0x1c3 guide=0x221+0x222 lang=auto-0x5ea lv=text-widget-v5");
+    ui_log("PILOT_UI_READY group=0x535 list=0x293 detail=0x1c3 guide=0x221+0x222 lang=en lv=text-widget-v5");
     return PILOT_STATUS_OK;
 }
 

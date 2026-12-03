@@ -9,7 +9,7 @@ static int g_lv_banner_active = 0;
 static uint64_t g_lv_banner_deadline_ms = 0u;
 static int g_lv_ui_available = 0;
 
-static int g_lv_cfg_boot_toast = 1;
+static int g_lv_cfg_boot_toast = 0;
 static int g_lv_cfg_show_progress = 1;
 static uint32_t g_lv_cfg_toast_ms = 4000u;
 
@@ -67,7 +67,7 @@ static uint32_t lv_parse_json_u32(const char *json, const char *key,
 
 static void lv_load_config(void)
 {
-    g_lv_cfg_boot_toast = 1;
+    g_lv_cfg_boot_toast = 0;
     g_lv_cfg_show_progress = 1;
     g_lv_cfg_toast_ms = 4000u;
 
@@ -315,6 +315,8 @@ static void install_pilot_lv_ui(void)
     PilotStatus render_status = lv_install_text_render_probe();
     if (render_status != PILOT_STATUS_OK) {
         ui_log("PILOT_LV_UI_ERR stage=cstr_hook");
+        if (g_memory_hint_pages)
+            lv_install_precapture_layout(0u);
         return;
     }
 
@@ -346,6 +348,8 @@ static void install_pilot_lv_ui(void)
 
     char logbuf[128];
     g_lv_ui_available = lcd_ok || evf_ok;
+    if (g_lv_ui_available || g_memory_hint_pages)
+        lv_install_precapture_layout((unsigned)lcd_ok | ((unsigned)evf_ok << 1u));
     snprintf(logbuf, sizeof(logbuf),
              "PILOT_LV_UI_HOOK lcd=%d evf=%d mods=%zu",
              lcd_ok, evf_ok, g_lv_expected_count);

@@ -976,6 +976,27 @@ def main():
         sim.call_thumb(ADDR_AF591E, r0=ADDR_CTRL, r1=1, check_callee_saved=True)
     check(sim.u32_r(ADDR_CTRL + 0x0C) == 2, f"Rule B respected min_keep=2 floor (q={sim.u32_r(ADDR_CTRL + 0x0C)})")
 
+    # A full pool must recover even when both cached frames are at the normal
+    # retention floor. The injected occupancy represents RAW held outside S1.
+    for headroom, free_units, discards in ((2, 0, 2), (6, 0, 2), (2, 2, 1), (6, 2, 1)):
+        sim.reset_timeshift_ctrl(mode=1, limit=15, pool_lim=24)
+        sim.init_hook_state(flags=0xF, headroom=headroom, min_keep=2)
+        for fid in (560, 561):
+            frame, wi = sim.make_frame(frame_id=fid, kind=2, bbc=0, raw_fmt=0x50505)
+            sim.process_frame_stage4_and_stage5(frame, wi)
+        sim.u32_w(ADDR_RAW_POOL + 0x1C, sim.u32_r(ADDR_RAW_POOL + 0x20) + 24 - free_units)
+        sim.stage6_submissions.clear()
+        sim.call_thumb(ADDR_AF591E, r0=ADDR_CTRL, r1=1, check_callee_saved=True)
+        check(sim.u32_r(ADDR_CTRL + 0x0C) == 2 - discards and
+              len(sim.stage6_submissions) == discards,
+              f"Reserve {headroom}, free units {free_units}: scheduled {discards} cached RAW discards")
+        sim.drain_stage6()
+        check(sim.u32_r(ADDR_RAW_POOL + 0x1C) - sim.u32_r(ADDR_RAW_POOL + 0x20) == 20,
+              f"Reserve {headroom}, free units {free_units}: two RAW allocations fit after drain")
+        sim.dequeue_all(discard=1)
+        check(sim.read_hook_state()["active_tokens"] == 0,
+              f"Reserve {headroom}, free units {free_units}: no residual VDF tokens")
+
     # 8c: Real 0x0046C638 RAW format weight sensitivity (incl. pool_cap > 64 without false clamp!)
     for fmt_i, (raw_fmt, exp_w, pool_cap) in enumerate([
         (0x00050504, 1, 24),   # cRAW
