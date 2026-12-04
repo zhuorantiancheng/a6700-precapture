@@ -30,6 +30,12 @@ Installing the Pilot base writes to camera flash. An incompatible image or patch
 
 Choose a time window or a 5- or 10-frame limit, and use the half-press, AF-ON, or either as the trigger. Body slots 1–3 have individual pre-capture states. Regular photo modes share a separate state. Both are stored in the module’s SD card configuration. On startup, automatic activation waits for the viewfinder icon and shutter release so the first half-press can focus normally while the module loads.
 
+## 错误反馈 / Bug reports
+
+在相机上打开 **预拍摄 → 调试采集**，复现后关闭采集并保存日志。在表单中填写版本、拍摄设置和复现步骤，并上传脱敏后的日志。 [提交错误反馈](https://github.com/zhuorantiancheng/a6700-precapture/issues/new?template=precapture-bug.yml) · [采集与上传步骤](docs/manual/zh-CN.md#7-采集日志并提交错误反馈)
+
+Enable **Pre-Capture → Trace**, reproduce the issue, then turn Trace off to save. Use the form to describe the issue and attach the redacted logs. [Report a bug](https://github.com/zhuorantiancheng/a6700-precapture/issues/new?template=precapture-bug.yml) · [Capture and upload instructions](docs/manual/en.md#7-capture-logs-and-report-a-bug)
+
 ## 源码与验证 / Source and verification
 
 | 目录 / Directory | 用途 / Purpose |

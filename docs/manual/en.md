@@ -92,5 +92,12 @@ The camera must already have the [Himpq/Pilot](https://github.com/Himpq/Pilot) A
 ## 6. Disable and troubleshoot
 
 - **No pre-capture icon.** Release the trigger and check photo mode, electronic shutter, and continuous drive. Check that both modules are listed for loading. If the startup check refuses to enable pre-capture, verify the camera firmware and both parts of the Pilot runtime.
-- **Unexpected shot count, interrupted burst, or stalled playback.** Stop shooting, release the shutter, and wait for the card activity indicator to go out. Turn off pre-capture and check regular shooting. Include dial mode, shutter type, whether you restarted, and steps to reproduce in a report. Trace writes `precap_trace.txt` to the module directory, where you may also find `stage4_log.txt`. Redact sensitive details before sharing.
+- **Unexpected shot count, interrupted burst, or stalled playback.** Stop shooting, release the shutter, and wait for the card activity indicator to go out. Turn off pre-capture and check regular shooting.
 - **Disable or remove the module.** With the camera idle, turn off pre-capture and disable the controller under **Module Info & Switch**. Reboot to check it is no longer loaded, then power off, back up the card, and remove its entry from the load list. Keep Menu UI if any other modules depend on it. Use the upstream instructions for Pilot base removal.
+
+## 7. Capture logs and report a bug
+
+1. Turn on **Setup → Operation Customize → Pilot → Pre-Capture → Trace** and reproduce the issue once with the same settings. Trace turns off on reboot.
+2. If the camera responds, turn **Trace** off to save the session summary. Wait for card activity to finish and power off before removing the card. Copy `precap_trace.txt` and `stage4_log.txt` from `pilot/modules/pilot_precapture_ctrl/`. Include Pilot's `module.log` if available.
+3. Open the [Pre-Capture bug report form](https://github.com/zhuorantiancheng/a6700-precapture/issues/new?template=precapture-bug.yml). Include firmware and pre-capture package versions, shooting settings, steps to reproduce, and expected and actual behavior. Drag the logs into **Log files**, or attach a ZIP containing only the logs. Issues and their attachments are public. Remove serial numbers and private paths from your copies first.
+4. If the issue occurs before the menu is available or a freeze prevents you from turning Trace off, submit the steps and any existing logs and explain what happened.

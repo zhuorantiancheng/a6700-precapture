@@ -1,0 +1,50 @@
+name: 预拍摄错误反馈 / Pre-Capture bug report
+description: 开启调试采集后复现，并上传日志 / Reproduce with Trace enabled and attach logs
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ### 采集日志 / Capture logs
+
+        **中文**
+
+        在相机上打开 **设置 → 操作自定义 → Pilot → 预拍摄 → 调试采集**，复现一次问题。相机有响应时关闭采集，等待写卡结束后关机取卡。从 `pilot/modules/pilot_precapture_ctrl/` 复制 `precap_trace.txt` 和 `stage4_log.txt`，如有 Pilot 的 `module.log` 也请附上。开机即异常或相机卡住时，可以上传已有日志，并说明未能采集的原因。
+
+        **English**
+
+        Enable **Setup → Operation Customize → Pilot → Pre-Capture → Trace** and reproduce the problem once. If the camera responds, turn Trace off, wait for card activity to finish, and power off before removing the card. Copy `precap_trace.txt` and `stage4_log.txt` from `pilot/modules/pilot_precapture_ctrl/`. Include Pilot's `module.log` if available. For startup failures or freezes, attach any existing logs and explain why Trace could not be collected.
+
+  - type: input
+    id: versions
+    attributes:
+      label: 机型、固件和模块版本 / Camera, firmware, and module versions
+      description: 请注明相机型号、机身固件、预拍摄包版本和已知的 Pilot 版本。List the camera model, firmware, pre-capture package version, and Pilot version if known.
+      placeholder: "ILCE-6700, Ver.2.00, Pre-Capture v5.8.21, Pilot …"
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: 复现步骤与拍摄设置 / Steps and shooting settings
+      description: 请注明拨盘档位、快门类型、连拍模式、文件格式、预拍启用状态及范围；若与重启有关，请注明开机后何时发生。Include dial mode, shutter type, drive mode, image format, pre-capture state and range, and when it happens after startup if relevant.
+    validations:
+      required: true
+
+  - type: textarea
+    id: behavior
+    attributes:
+      label: 预期与实际表现 / Expected and actual behavior
+      description: 请描述现象、出现频率和机身提示。若无法采集或保存日志，请在这里说明。Describe the symptom, frequency, and any messages on the camera. If logs could not be collected or saved, explain here.
+    validations:
+      required: true
+
+  - type: upload
+    id: trace-logs
+    attributes:
+      label: 日志附件 / Log files
+      description: "Issue 和附件公开可见。请先从日志副本移除序列号、私人路径等信息，再上传日志或仅含日志的 ZIP。Issues and attachments are public. Redact serial numbers and private paths, then upload the logs or a ZIP containing only the logs."
+    validations:
+      required: false
+      accept: ".txt,.log,.zip"
