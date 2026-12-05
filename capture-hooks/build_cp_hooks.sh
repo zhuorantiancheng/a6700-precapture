@@ -22,7 +22,7 @@ llvm-objdump-18 -t "$out_elf" | grep -E "cp_prequeue_hook|cp_vdf_token_hook|cp_r
 echo "=== Disassembly ==="
 llvm-objdump-18 -d --triple=thumbv7-none-eabi "$out_elf"
 
-stock_bin="$script_dir/../../references/sony-a6700/cpapp-b-61b7fe5c.bin"
+stock_bin="${PILOT_A6700_CP_IMAGE:-$script_dir/../references/sony-a6700/cpapp-b-61b7fe5c.bin}"
 if [ ! -f "$stock_bin" ]; then
     echo "ERROR: stock cpapp-b-61b7fe5c.bin not found at $stock_bin" >&2
     exit 1
@@ -74,6 +74,11 @@ PREQUEUE     = sym_addr("cp_prequeue_hook")
 VDF_TOKEN    = sym_addr("cp_vdf_token_hook")
 RAW_PRESSURE = sym_addr("cp_raw_pressure_hook")
 LAMP_FILTER  = sym_addr("cp_lamp_filter_hook")
+DRIVE_START  = sym_addr("cp_drive_start_hook")
+DRIVE_KIND   = sym_addr("cp_drive_kind_hook")
+DRIVE_CHANGE = sym_addr("cp_drive_change_hook")
+TS_CLASS     = sym_addr("cp_timeshift_class_hook")
+SHUTTER_SWITCH = sym_addr("cp_shutter_switch_hook")
 assert PREQUEUE == CODE_BASE, f"Expected cp_prequeue_hook at 0x{CODE_BASE:08X}, got 0x{PREQUEUE:08X}"
 
 sites = [
@@ -81,6 +86,11 @@ sites = [
     ("CP_HOOK_VDF_TOKEN",    0x00AF98CA, VDF_TOKEN,    bytes.fromhex("d7f752f1"), 0x9000),
     ("CP_HOOK_RAW_PRESSURE", 0x00AF5968, RAW_PRESSURE, bytes.fromhex("79f5e8b0"), 0x9000),
     ("CP_HOOK_LAMP_FILTER",  0x00AFAE44, LAMP_FILTER,  bytes.fromhex("f0b503af"), 0x9000),
+    ("CP_HOOK_DRIVE_START",  0x00AF559E, DRIVE_START,  bytes.fromhex("b0b502af"), 0x9000),
+    ("CP_HOOK_DRIVE_KIND",   0x0046A0EE, DRIVE_KIND,   bytes.fromhex("95f8370d"), 0x9000),
+    ("CP_HOOK_DRIVE_CHANGE", 0x003497A0, DRIVE_CHANGE, bytes.fromhex("90f83200"), 0x9000),
+    ("CP_HOOK_TS_CLASS",     0x0047A740, TS_CLASS,     bytes.fromhex("b0b502af"), 0x9000),
+    ("CP_HOOK_SHUTTER_SWITCH", 0x004A964C, SHUTTER_SWITCH, bytes.fromhex("9af8f120"), 0x9000),
 ]
 
 lines = [
@@ -128,4 +138,4 @@ hdr_path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
 print(f"Generated {bin_path.name} ({len(blob)} bytes @ 0x{CODE_BASE:08X}, sha256={hashlib.sha256(blob).hexdigest()[:16]}...) and {hdr_path.name}")
 PY
 
-python3 "$script_dir/build_backup_guard.py"
+python3 "$script_dir/build_backup_guard.py" "$stock_bin"

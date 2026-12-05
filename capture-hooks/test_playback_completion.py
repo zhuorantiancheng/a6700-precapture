@@ -150,8 +150,9 @@ AP_CAPTURE_SEQUENCE_COUNTER = 0x05381558
 
 
 class CaptureCompletion(A6700CpSim):
-    def __init__(self):
+    def __init__(self, native_mode=1):
         super().__init__()
+        self.native_mode = native_mode
         self.callbacks = []
         self.notifications = []
         self.signals = []
@@ -200,12 +201,21 @@ class CaptureCompletion(A6700CpSim):
         mu.mem_write(address, bytes(length))
         self._return_from_stub(mu)
 
+    def make_frame(self, *args, **kwargs):
+        frame, work = super().make_frame(*args, **kwargs)
+        if self.native_mode == 1:
+            return frame, work
+        self.u32_w(frame + 0x218, self.native_mode)
+        flag = self.call_thumb(0xAF1C0E, r0=self.native_mode, check_callee_saved=True)["r0"]
+        self.u32_w(frame + 0x6080, flag)
+        return frame, work
+
     def prepare_capture(self, timestamps):
         frame_count = len(timestamps)
         self.u32_w(SEQUENCE_ID, 15)
         self.u32_w(CAPTURE_MANAGER_MODE, 3)
         self.u32_w(IN_FLIGHT, frame_count)
-        self.u32_w(0x01986634, 1)  # capture mode
+        self.u32_w(0x01986634, self.native_mode)
         self.u32_w(CAPTURE_CREDITS, frame_count + 1)
         self.u32_w(0x01684340, 15)  # capture-context key
         self.u8_w(ADDR_G_BASE + 0xF0, 0x10)
@@ -2250,10 +2260,10 @@ def main():
     check_v570_stage6_deferred_completion(app_fw)
 
 
-def check_v570_stage6_deferred_completion(app_fw):
+def check_v570_stage6_deferred_completion(app_fw, native_mode=1, *, capture_factory=CaptureCompletion):
     """Verify v5.7.0 Stage-6 deferred 0x46A5D8 + Stage-4 0x1002 filter with stock COUNT_BRANCH."""
     # Case A: mixed discard + 2 saves + 1 trailing normal (kind=0) frame, stock COUNT_BRANCH intact.
-    cp = CaptureCompletion()
+    cp = capture_factory(native_mode=native_mode)
     cp.reset_timeshift_ctrl(mode=0, limit=50, pool_lim=24)
     cp.u32_w(ADDR_RAW_POOL + 0x2C, 1)  # Open capture-session reference.
     assert bytes(cp.mu.mem_read(COUNT_BRANCH, 2)) == b"\x32\xd0"
@@ -2268,7 +2278,7 @@ def check_v570_stage6_deferred_completion(app_fw):
     sequence_id = 15
     cp.u32_w(CAPTURE_MANAGER_MODE, 3)
     cp.u32_w(IN_FLIGHT, 4)
-    cp.u32_w(0x01986634, 1)
+    cp.u32_w(0x01986634, native_mode)
     cp.u32_w(CAPTURE_CREDITS, 5)
     cp.u32_w(0x01684340, sequence_id)
     cp.u32_w(SEQUENCE_ID, sequence_id)
@@ -2338,7 +2348,7 @@ def check_v570_stage6_deferred_completion(app_fw):
     assert decision_post == ((3,), 0, (0, 0), [(0x011C, 0)]), f"unexpected AP post decision: {decision_post}"
 
     # Case B: all-discard cancel -> Stage-6 invokes 0x46A5D8 for all 3 discarded frames.
-    cp2 = CaptureCompletion()
+    cp2 = capture_factory(native_mode=native_mode)
     cp2.reset_timeshift_ctrl(mode=0, limit=50, pool_lim=24)
     cp2.u32_w(ADDR_RAW_POOL + 0x2C, 1)  # Open capture-session reference.
     assert bytes(cp2.mu.mem_read(COUNT_BRANCH, 2)) == b"\x32\xd0"
@@ -2352,7 +2362,7 @@ def check_v570_stage6_deferred_completion(app_fw):
     cp2.stubs[0xAC6304] = track_d007_2
     cp2.u32_w(CAPTURE_MANAGER_MODE, 3)
     cp2.u32_w(IN_FLIGHT, 3)
-    cp2.u32_w(0x01986634, 1)
+    cp2.u32_w(0x01986634, native_mode)
     cp2.u32_w(CAPTURE_CREDITS, 4)
     cp2.u32_w(0x01684340, sequence_id)
     cp2.u32_w(SEQUENCE_ID, sequence_id)
@@ -2389,9 +2399,19 @@ def check_v570_stage6_deferred_completion(app_fw):
     assert cp2.u32_r(ADDR_RAW_POOL + 0x2C) == 0
     assert cp2.read_hook_state()["active_tokens"] == 0
     assert tuple(cp2.per_frame[fid]["lamp_0x1002"] for fid in (2, 3, 4)) == (0, 0, 0)
-    assert cp2.notifications == []
-    assert cp2.signals == [0x100000, 0x1000]
-    print("PASS v5.7.0 Stage-6 deferred completion + lamp filter: mixed 3/4 closes 0x011C, cancel emits 3x D007 and 0 counts")
+    if native_mode == 1:
+        assert cp2.notifications == []
+        assert cp2.signals == [0x100000, 0x1000]
+    else:
+        assert len(cp2.notifications) == 1
+        assert COUNT_PACKET.unpack(cp2.notifications[0])[1:] == (
+            COUNT_NOTIFY, sequence_id, 0xF000, 0,
+        )
+        cancelled = ap_count_decision(app_fw, cp2.notifications, (0,))
+        assert cancelled == ((0,), 0, (0, 0), [(0x011C, 0)]), cancelled
+        assert cp2.signals == [0x100000], cp2.signals
+    print(f"PASS mode={native_mode} Stage-6 deferred completion and lamp filter: "
+          "mixed 3/4 closes 0x011C; cancel returns references and leaves registration clear")
 
 
 if __name__ == "__main__":

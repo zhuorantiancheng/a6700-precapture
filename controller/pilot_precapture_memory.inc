@@ -3,11 +3,11 @@
 /* PRM_shoot_mode_dial_position (0x14A4), used by get_exposure_status. */
 #define APPFW_MEMORY_DIAL_GETTER 0x02F91220u
 #define APPFW_MEMORY_DIAL_OFF 0x08D8D1B8u
+#define APPFW_POWER_KEY_GETTER 0x02F88530u
+#define APPFW_POWER_KEY_OFF 0x08D7E0C8u /* Native physical power switch, property 0x1005. */
 #define APPFW_MEMORY_MODEL_OFF 0x08D2E298u
 #define APPFW_MEMORY_MENU_OFF 0x08D2303Cu
 #define APPFW_MEMORY_LAYOUT_OFF 0x08D22FB4u
-/* Input model 0x1003 (LOCK/S1), read by Sony via getter 0x02F884E0. */
-#define APPFW_MEMORY_S1_OFF 0x08D7E0A0u
 
 static uint32_t g_memory_dirty;
 static uint32_t g_memory_value;
@@ -17,9 +17,20 @@ static int g_memory_last_dial = -1;
 static int g_memory_normal_armed;
 static int g_memory_normal_dirty;
 static int g_memory_reapply;
-static int g_memory_startup_icon_dial = -1;
+static uintptr_t g_power_key_off;
+static int g_power_live_key = -1;
+static int g_power_saw_shutdown;
 static int g_disable_ready;
 static int g_disable_running;
+
+static void mark_memory_slot_locked(uint32_t bit, int armed)
+{
+    g_memory_dirty |= bit;
+    if (armed)
+        g_memory_value |= bit;
+    else
+        g_memory_value &= ~bit;
+}
 
 static void remember_mode(uint32_t slot)
 {
@@ -30,11 +41,7 @@ static void remember_mode(uint32_t slot)
     pthread_mutex_lock(&g_state_lock);
     if (!g_disable_requested) {
         armed = g_precap_armed;
-        g_memory_dirty |= bit;
-        if (armed)
-            g_memory_value |= bit;
-        else
-            g_memory_value &= ~bit;
+        mark_memory_slot_locked(bit, armed);
     }
     pthread_mutex_unlock(&g_state_lock);
     if (armed >= 0) {
@@ -98,7 +105,7 @@ static int save_memory_changes(void)
     return saved;
 }
 
-/* Explicit changes in a normal shooting mode update its independent state. */
+/* Persist only a user action that finished in the same shooting mode. */
 static int remember_manual_precap(int dial, int armed)
 {
     int dirty = 0;
@@ -107,9 +114,18 @@ static int remember_manual_precap(int dial, int armed)
         /* A deliberate user change takes precedence over a pending recall. */
         g_memory_last_dial = dial;
         g_memory_reapply = 0;
-        if (memory_slot_for_dial(dial) == 0) {
+        const int slot = memory_slot_for_dial(dial);
+        if (slot == 0) {
             g_memory_normal_armed = armed;
-            dirty = g_memory_normal_dirty = armed != g_cfg.normal_armed;
+            g_memory_normal_dirty |= armed != g_cfg.normal_armed;
+            dirty = g_memory_normal_dirty;
+        } else {
+            const uint32_t bit = 1u << (slot - 1);
+            if ((g_memory_dirty & bit) || !(g_cfg.memory_saved & bit) ||
+                ((g_cfg.memory_armed & bit) != 0u) != armed) {
+                mark_memory_slot_locked(bit, armed);
+                dirty = 1;
+            }
         }
     }
     pthread_mutex_unlock(&g_state_lock);
@@ -165,23 +181,61 @@ static int check_memory_gate(const PilotApi *api, uintptr_t base, int dial,
         log_event(lost ? "WARN" : "INFO", lost ? "PRECAP_GATE_LOST" : "PRECAP_GATE_PRESENT", msg);
         notify_precap_fn_state();
     }
+    const int saved_trigger_off = gate[1] == (expected[1] & ~1u);
     if (!lost ||
         (gate[0] ^ expected[0]) != 0x10u || !(expected[0] & 0x10u) ||
-        memcmp(gate + 1, expected + 1, sizeof(gate) - 1u) != 0)
+        (gate[1] != expected[1] && !saved_trigger_off) ||
+        memcmp(gate + 2, expected + 2, sizeof(gate) - 2u) != 0)
         return !lost;
 
     if (!g_precap_cp_restart_pending && cp_capture_restarted(api)) {
         g_precap_cp_restart_pending = 1;
         log_event("INFO", "PRECAP_CP_RESTART", "stock hook sites and empty capture state verified");
     }
-    if (g_precap_gate_recovered && !g_precap_cp_restart_pending)
+    if (!g_precap_cp_restart_pending && (saved_trigger_off || g_precap_gate_recovered))
         return 0;
 
     char toast[160];
     if (!apply_cp_precap_state_for_dial(1, 0, cfg, toast, sizeof(toast), dial, gate))
         return 0;
     g_precap_gate_recovered = 1;
-    log_event("INFO", "PRECAP_GATE_RECOVERED", "restored CP enable bit while capture was idle");
+    log_event("INFO", "PRECAP_GATE_RECOVERED", "restored CP capture controls while idle");
+    return 1;
+}
+
+/* Changing between supported rates keeps G and all installed hooks intact.
+ * CP closes admission on the native drive event. An acknowledgement only
+ * applies to the generation for which AP verified release and drain. */
+static int memory_rebind_drive(const PilotApi *api, uintptr_t base, int dial,
+                               int drive, const uint8_t generation[4])
+{
+    uint8_t state[12], gate[4], mode[4] = { (uint8_t)drive, 0u, 0u, 0u };
+    if (!memory_recall_is_idle(api, base, dial) ||
+        shutter_read_enum(api, base, g_shutter_set_off) != SHUTTER_ELECTRONIC ||
+        shutter_read_enum(api, base, g_shutter_act_off) != SHUTTER_ELECTRONIC ||
+        api->memory_read(base + AP_BSS_PROHIBITED, gate, sizeof(gate)) != PILOT_STATUS_OK ||
+        rd_u32_le(gate, 0u) ||
+        api->cp_mem->read(CP_VA_G_F0, gate, sizeof(gate)) != PILOT_STATUS_OK ||
+        memcmp(gate, g_last_gf, sizeof(gate)) != 0 ||
+        api->cp_mem->read(CP_VA_SWITCH_S1, state, sizeof(state)) != PILOT_STATUS_OK ||
+        rd_u32_le(state, 0u) || memcmp(state + 4, generation, 4u) != 0 ||
+        precap_selected_drive(api) != drive)
+        return 0;
+
+    if (api->cp_mem->write(CP_VA_ARMED_DRIVE, mode, sizeof(mode)) != PILOT_STATUS_OK ||
+        api->cp_mem->write(CP_VA_DRIVE_ACK, generation, 4u) != PILOT_STATUS_OK ||
+        api->cp_mem->read(CP_VA_SWITCH_S1, state, sizeof(state)) != PILOT_STATUS_OK ||
+        memcmp(state + 4, generation, 4u) != 0 || memcmp(state + 8, generation, 4u) != 0 ||
+        precap_read_armed_drive(api) != drive || precap_selected_drive(api) != drive)
+        return 0;
+
+    pthread_mutex_lock(&g_state_lock);
+    g_precap_gate_lost = 0;
+    g_menu_options[0].value = 1;
+    g_memory_last_dial = dial;
+    g_memory_reapply = 0;
+    pthread_mutex_unlock(&g_state_lock);
+    log_event("INFO", "PRECAP_DRIVE_REBOUND", drive == 1 ? "Hi+; hooks retained" : "Hi; hooks retained");
     return 1;
 }
 
@@ -202,7 +256,8 @@ static int apply_memory_mode(int dial)
     const int requested = slot == 0 ? g_memory_normal_armed
         : mapped && ((dirty ? g_memory_value : g_cfg.memory_armed) & bit) != 0;
     const int armed = g_precap_armed;
-    const int recalling = dial != g_memory_last_dial || g_memory_reapply;
+    const int same_dial = dial == g_memory_last_dial;
+    const int recalling = !same_dial || g_memory_reapply;
     const struct stage4_config cfg = g_cfg;
     const PilotApi *api = g_api;
     const uintptr_t base = g_appfw_base;
@@ -211,9 +266,73 @@ static int apply_memory_mode(int dial)
         pthread_mutex_unlock(&g_cp_lock);
         return 0;
     }
+    const int drive = precap_selected_drive(api);
+    const int armed_drive = armed ? precap_read_armed_drive(api) : 0;
+    if (armed && requested && same_dial && drive > 0 && armed_drive > 0) {
+        uint8_t generation[8];
+        if (api->cp_mem->read(CP_VA_DRIVE_EPOCH, generation, sizeof(generation)) != PILOT_STATUS_OK) {
+            pthread_mutex_unlock(&g_cp_lock);
+            return 0;
+        }
+        if (drive != armed_drive || memcmp(generation, generation + 4, 4u) != 0) {
+            pthread_mutex_lock(&g_state_lock);
+            g_precap_gate_lost = 1;
+            pthread_mutex_unlock(&g_state_lock);
+            const int rebound = memory_rebind_drive(api, base, dial, drive, generation);
+            pthread_mutex_unlock(&g_cp_lock);
+            return rebound;
+        }
+    }
+    if (drive == 0 && armed) {
+        /* The CP's native drive hook already blocks new starts. Hide the UI
+         * while an older supported-drive session finishes. AP can observe
+         * release before the CP hook consumes it, so keep the old trigger
+         * until the CP shutter latch and capture pipeline are both idle. */
+        pthread_mutex_lock(&g_state_lock);
+        const int was_visible = !g_precap_gate_lost;
+        g_precap_gate_lost = 1;
+        g_menu_options[0].value = 0;
+        pthread_mutex_unlock(&g_state_lock);
+        if (was_visible)
+            notify_precap_fn_state();
+        uint8_t cp_shutter[4];
+        if (!memory_recall_is_idle(api, base, dial) ||
+            api->cp_mem->read(CP_VA_SWITCH_S1, cp_shutter, sizeof(cp_shutter)) != PILOT_STATUS_OK ||
+            rd_u32_le(cp_shutter, 0u) != 0u) {
+            pthread_mutex_unlock(&g_cp_lock);
+            return 0;
+        }
+    }
+    if (drive <= 0 || (armed && (armed_drive < 0 || (armed_drive > 0 && drive != armed_drive)))) {
+        if (drive >= 0 && armed && armed_drive >= 0 && memory_shutter_idle(api, base)) {
+            char toast[160];
+            if (apply_cp_precap_state(0, 0, NULL, toast, sizeof(toast))) {
+                pthread_mutex_lock(&g_state_lock);
+                g_memory_reapply = 1;
+                pthread_mutex_unlock(&g_state_lock);
+                char event[96];
+                snprintf(event, sizeof(event), "armed drive=%d current drive=%d; saved intent retained",
+                         armed_drive, drive);
+                log_event("INFO", "PRECAP_DRIVE_PAUSE", event);
+            }
+        }
+        pthread_mutex_unlock(&g_cp_lock);
+        return 0;
+    }
     if (!recalling) {
         const int mechanical = armed && shutter_read_enum(api, base, g_shutter_set_off) == SHUTTER_MECHANICAL;
         const int ok = !armed || mechanical || check_memory_gate(api, base, dial, &cfg);
+        if (ok && armed && !mechanical) {
+            const struct precap_capacity capacity = precap_read_capacity(api, base);
+            struct stage4_config effective = cfg;
+            const uint32_t word = precap_capacity_normalize(capacity, &effective);
+            if (word && (word != g_precap_capacity_word ||
+                         range_idx_from_cfg(&cfg) != range_idx_from_cfg(&effective)) &&
+                memory_recall_is_idle(api, base, dial)) {
+                char toast[160];
+                (void)apply_cp_precap_state_for_dial(1, 0, &effective, toast, sizeof(toast), dial, NULL);
+            }
+        }
         pthread_mutex_unlock(&g_cp_lock);
         return ok;
     }
@@ -241,7 +360,6 @@ static int apply_memory_mode(int dial)
     if (applied) {
         g_memory_last_dial = dial;
         g_memory_reapply = 0;
-        __atomic_store_n(&g_memory_startup_icon_dial, -1, __ATOMIC_RELEASE);
     } else {
         g_memory_reapply = 1;
     }
@@ -289,6 +407,14 @@ static void resolve_memory_dial(const PilotApi *api, uintptr_t base)
     } else {
         log_event("WARN", "MEMORY_DIAL_UNAVAILABLE", "could not verify the native 0x14a4 dial getter");
     }
+    g_power_key_off = 0;
+    if (base && api && api->memory_read &&
+        api->memory_read(base + APPFW_POWER_KEY_GETTER, code, sizeof(code)) == PILOT_STATUS_OK &&
+        decode_prop_getter(code, sizeof(code), APPFW_POWER_KEY_GETTER) == APPFW_POWER_KEY_OFF) {
+        g_power_key_off = APPFW_POWER_KEY_OFF;
+    } else {
+        log_event("WARN", "PRECAP_POWER_KEY_UNAVAILABLE", "resident power switch transitions cannot be verified");
+    }
 }
 
 static int native_photo_dial(const PilotApi *api, uintptr_t base)
@@ -301,6 +427,40 @@ static int native_photo_dial(const PilotApi *api, uintptr_t base)
         dial > 8u)
         return -1;
     return (int)dial;
+}
+
+/* Detect a resident power cycle using the native shutdown and photo models.
+ * Learn the switch's active value in live view to avoid assuming its polarity. */
+static int observe_power_cycle(const PilotApi *api, uintptr_t base, int live)
+{
+    uint32_t key, system;
+    if (!g_power_key_off)
+        return 1;
+    if (api->memory_read(base + g_power_key_off, &key, sizeof(key)) != PILOT_STATUS_OK || key > 1u) {
+        g_power_live_key = -1;
+        g_power_saw_shutdown = 0;
+        return 0;
+    }
+    if (g_power_live_key >= 0 && key != (uint32_t)g_power_live_key) {
+        if (!g_power_saw_shutdown && !live &&
+            api->memory_read(base + APPFW_MEMORY_MODEL_OFF, &system, sizeof(system)) == PILOT_STATUS_OK &&
+            system == 0u) {
+            g_power_saw_shutdown = 1;
+            log_event("INFO", "PRECAP_POWER_OFF", "physical switch changed during shutdown");
+        }
+        return 0;
+    }
+    if (live) {
+        g_power_live_key = (int)key;
+        if (g_power_saw_shutdown) {
+            g_power_saw_shutdown = 0;
+            pthread_mutex_lock(&g_state_lock);
+            g_memory_reapply = 1;
+            pthread_mutex_unlock(&g_state_lock);
+            log_event("INFO", "PRECAP_WARM_RESUME", "resident power cycle confirmed; saved recall waits for idle");
+        }
+    }
+    return 1;
 }
 
 static int memory_slot_for_dial(int dial)
@@ -322,7 +482,7 @@ static int memory_recall_ap_is_idle(const PilotApi *api, uintptr_t base, int dia
     const uintptr_t fields[] = {
         APPFW_MEMORY_MENU_OFF, APPFW_MEMORY_LAYOUT_OFF, g_reg_set_off, g_reg_act_off,
         g_play_gate_off[GATE_STILL_IMG_SHOOT], g_play_gate_off[GATE_STILL_SHOOT],
-        g_play_gate_off[GATE_AF_ON], APPFW_MEMORY_S1_OFF,
+        g_play_gate_off[GATE_AF_ON], APPFW_MEMORY_S1_OFF, APPFW_MEMORY_S2_OFF,
     };
     const uintptr_t write_counts[] = {g_wbuf_s1_off, g_wbuf_s2_off};
     uint8_t value[4];
@@ -339,28 +499,21 @@ static int memory_recall_ap_is_idle(const PilotApi *api, uintptr_t base, int dia
     return native_photo_dial(api, base) == dial;
 }
 
-/* The first recall prepares CP with its gate off. The view then paints the
- * standby icon before recall can enable capture on a later idle poll. */
-static int memory_startup_icon_ready(int dial)
+/* The stock press and release share one trigger bit. Clearing it between the
+ * two edges makes the release message disappear, so no disarm may run inside
+ * an S1/S2 transaction. Read-only. */
+static int memory_shutter_idle(const PilotApi *api, uintptr_t base)
 {
-    if (g_memory_last_dial >= 0)
-        return 1;
-#ifdef STAGE4_HOST_TEST
-    extern int stage4_test_boot_icon_drawn(void);
-    if (stage4_test_boot_icon_drawn())
-        return 1;
-#else
-    int (*icon_ready)(void) = (int (*)(void))dlsym(RTLD_DEFAULT, PILOT_UI_PRECAPTURE_ICON_READY_SYMBOL);
-    if (!icon_ready)
-        return 1;
-    if (icon_ready()) {
-        log_event("INFO", "PRECAP_BOOT_ICON_READY", "live-view widget acknowledged readiness");
-        return 1;
-    }
-#endif
-    if (__atomic_exchange_n(&g_memory_startup_icon_dial, dial, __ATOMIC_ACQ_REL) != dial)
-        log_event("INFO", "PRECAP_BOOT_ICON_WAIT", "CP capture gate remains off");
-    return 0;
+    uint8_t v[4];
+    if (!base || !api || !api->memory_read)
+        return 0;
+    if (api->memory_read(base + APPFW_MEMORY_S1_OFF, v, sizeof(v)) != PILOT_STATUS_OK ||
+        rd_u32_le(v, 0u) != 0u)
+        return 0;
+    if (api->memory_read(base + APPFW_MEMORY_S2_OFF, v, sizeof(v)) != PILOT_STATUS_OK ||
+        rd_u32_le(v, 0u) != 0u)
+        return 0;
+    return 1;
 }
 
 /* The CP 0x1007 completion payload can stay nonzero after capture has drained.
@@ -423,15 +576,62 @@ static int precapture_view_status(const PilotApi *api, uintptr_t base, int live,
 }
 
 #ifndef STAGE4_HOST_TEST
+struct precap_cadence_window {
+    unsigned key;
+    uint32_t frames;
+    unsigned long long ms;
+};
+
+static void precap_observe_cadence(const PilotApi *api, uintptr_t base, int activity,
+                                   struct precap_cadence_window *window)
+{
+    if (activity != PILOT_PRECAPTURE_BUFFERING) {
+        window->ms = 0;
+        return;
+    }
+    const unsigned long long now = collect_monotonic_ms();
+    if (window->ms && now - window->ms < 1500u)
+        return;
+    if (pthread_mutex_trylock(&g_cp_lock) != 0)
+        return;
+    const struct precap_capacity p = precap_capacity_profile(api, base, 0, precap_selected_drive(api));
+    uint8_t published[4];
+    if (!p.cadence_key || api->cp_mem->read(CP_HOOKS_STATE_BASE + 0x18u, published, sizeof(published)) != PILOT_STATUS_OK) {
+        window->ms = 0;
+        pthread_mutex_unlock(&g_cp_lock);
+        return;
+    }
+    const uint32_t frames = rd_u32_le(published, 0u);
+    if (!window->ms || window->key != p.cadence_key || frames < window->frames) {
+        *window = (struct precap_cadence_window){p.cadence_key, frames, now};
+    } else {
+        const uint32_t count = frames - window->frames;
+        const uint32_t rate = (uint32_t)((uint64_t)count * 1000000u / (now - window->ms));
+        if (count >= 4u && rate >= 1000u && rate <= 30000u) {
+            uint32_t *previous = &g_precap_fps[p.cadence_key];
+            const uint32_t delta = rate > *previous ? rate - *previous : *previous - rate;
+            if (!*previous || delta >= 750u)
+                *previous = rate;
+        }
+        *window = (struct precap_cadence_window){p.cadence_key, frames, now};
+    }
+    pthread_mutex_unlock(&g_cp_lock);
+}
+
 static void monitor_memory_modes(const PilotApi *api)
 {
     int previous = -1;
     unsigned stable = 0;
     unsigned save_retry_ticks = 0;
     unsigned recall_check_ticks = 0;
+    unsigned display_retry_ticks = 0;
     int displayed = PILOT_PRECAPTURE_HIDDEN;
+    int previous_activity = PILOT_PRECAPTURE_HIDDEN;
+    struct precap_cadence_window cadence = {0};
     const PilotUiSetPrecaptureStatusFn show = (PilotUiSetPrecaptureStatusFn)dlsym(
         RTLD_DEFAULT, PILOT_UI_SET_PRECAPTURE_STATUS_SYMBOL);
+    int (*icon_ready)(void) = (int (*)(void))dlsym(
+        RTLD_DEFAULT, PILOT_UI_PRECAPTURE_ICON_READY_SYMBOL);
     for (;;) {
         pthread_mutex_lock(&g_state_lock);
         const int stopping = g_disable_requested;
@@ -455,9 +655,9 @@ static void monitor_memory_modes(const PilotApi *api)
         if (observed >= 0 && g_memory_last_dial >= 0 && observed != g_memory_last_dial)
             g_memory_reapply = 1;
         pthread_mutex_unlock(&g_state_lock);
-        const int dial = live ? observed : -1;
+        const int power_on = observe_power_cycle(api, base, live && observed >= 0);
+        const int dial = live && power_on ? observed : -1;
         if (dial != previous || dial < 0) {
-            __atomic_store_n(&g_memory_startup_icon_dial, -1, __ATOMIC_RELEASE);
             stable = 0;
             recall_check_ticks = 0;
         } else if (stable < 3u) {
@@ -470,12 +670,27 @@ static void monitor_memory_modes(const PilotApi *api)
             recall_check_ticks = 6u;
         }
         if (show) {
-            const int preparing = dial >= 0 &&
-                __atomic_load_n(&g_memory_startup_icon_dial, __ATOMIC_ACQUIRE) == dial;
-            const int status = preparing ? PILOT_PRECAPTURE_STANDBY
-                : precapture_view_status(api, base, dial >= 0, displayed);
-            if (status != displayed && show(status) == PILOT_STATUS_OK)
-                displayed = status;
+            const int activity = precapture_view_status(api, base, dial >= 0, previous_activity);
+            precap_observe_cadence(api, base, activity, &cadence);
+            if (activity != previous_activity &&
+                (activity >= PILOT_PRECAPTURE_BUFFERING || previous_activity >= PILOT_PRECAPTURE_BUFFERING)) {
+                static const char *const names[] = {"hidden", "standby", "buffering", "recording"};
+                char msg[96];
+                snprintf(msg, sizeof(msg), "dial=%d %s -> %s", dial,
+                         names[previous_activity], names[activity]);
+                log_event("INFO", "PRECAP_ACTIVITY", msg);
+            }
+            previous_activity = activity;
+            /* A delivered display request can precede the presenter. Retry
+             * only the display notification while its render is pending. */
+            if (display_retry_ticks)
+                --display_retry_ticks;
+            if (activity != displayed ||
+                (!display_retry_ticks && activity != PILOT_PRECAPTURE_HIDDEN && icon_ready && !icon_ready())) {
+                if (show(activity) == PILOT_STATUS_OK)
+                    displayed = activity;
+                display_retry_ticks = 7u;
+            }
         }
         previous = dial;
         sleep_ms(150u);
@@ -573,7 +788,9 @@ static void reset_memory_modes_for_test(void)
     g_memory_normal_armed = 0;
     g_memory_normal_dirty = 0;
     g_memory_reapply = 0;
-    __atomic_store_n(&g_memory_startup_icon_dial, -1, __ATOMIC_RELEASE);
+    g_power_key_off = 0;
+    g_power_live_key = -1;
+    g_power_saw_shutdown = 0;
     g_disable_ready = 0;
     g_disable_running = 0;
 }
@@ -587,6 +804,10 @@ void stage4_test_apply_memory_mode(int slot)
     const int dial = native_photo_dial(g_api, g_appfw_base);
     if (memory_slot_for_dial(dial) == slot)
         (void)apply_memory_mode(dial);
+}
+int stage4_test_observe_power_cycle(int live)
+{
+    return observe_power_cycle(g_api, g_appfw_base, live && native_photo_dial(g_api, g_appfw_base) >= 0);
 }
 void stage4_test_flush_memory_changes(void) { save_memory_changes(); }
 int stage4_test_precapture_view_status(int live, int previous)

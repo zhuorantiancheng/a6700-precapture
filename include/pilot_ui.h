@@ -18,6 +18,7 @@ extern "C" {
 #define PILOT_UI_TEXT_SHOW_SYMBOL           "pilot_ui_text_show_v1"
 #define PILOT_UI_TEXT_CLEAR_SYMBOL          "pilot_ui_text_clear_v1"
 #define PILOT_UI_REGISTER_OPTIONS_SYMBOL    "pilot_ui_register_options_v1"
+#define PILOT_UI_REGISTER_CHOICE_MASK       "pilot_ui_register_choice_mask_v1"
 #define PILOT_UI_SHOW_BUSY_SYMBOL           "pilot_ui_show_busy_v1"
 #define PILOT_UI_HIDE_BUSY_SYMBOL           "pilot_ui_hide_busy_v1"
 #define PILOT_UI_SET_RID_OVERRIDE_SYMBOL    "pilot_ui_set_rid_override_v1"
@@ -155,6 +156,8 @@ typedef PilotStatus (*PilotUiRegisterOptionsFn)(const char *module_name,
 typedef PilotStatus (*PilotUiRegisterOptionHelpFn)(const char *module_name,
                                                    const PilotUiOptionHelp *helps,
                                                    size_t help_count);
+typedef uint32_t (*PilotUiChoiceMaskFn)(size_t option_index);
+typedef PilotStatus (*PilotUiRegisterChoiceMaskFn)(const char *module_name, PilotUiChoiceMaskFn mask);
 
 static inline PilotStatus pilot_ui_show_text(const char *text, uint32_t duration_ms)
 {

@@ -49,6 +49,7 @@ for sym in \
     pilot_module_init \
     pilot_ui_get_language_v1 \
     pilot_ui_hide_busy_v1 \
+    pilot_ui_register_choice_mask_v1 \
     pilot_ui_register_lang_cb_v1 \
     pilot_ui_register_option_help_v1 \
     pilot_ui_register_options_v1 \

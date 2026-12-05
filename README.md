@@ -1,15 +1,15 @@
 # α6700 预拍摄 / Pre-Capture for α6700
 
-适用于 **Sony ILCE-6700（α6700）Ver.2.00** 的 Pilot 预拍摄模块。当前版本为 **v5.8.21 预发行版**。相机在半按快门或按住 AF-ON 时缓存画面，全按快门后将保留的画面与随后的连拍一起写入存储卡。
+适用于 **Sony ILCE-6700（α6700）Ver.2.00** 的 Pilot 预拍摄模块。当前版本为 **v5.9.0**。相机在半按快门或按住 AF-ON 时缓存画面，全按快门后将保留的画面与随后的连拍一起写入存储卡。
 
-A **v5.8.21 pre-release** Pilot module for the **Sony ILCE-6700 (α6700), firmware Ver.2.00**. Hold the selected trigger to buffer frames, then press the shutter fully to save those frames along with the ensuing burst.
+A **v5.9.0** Pilot module for the **Sony ILCE-6700 (α6700), firmware Ver.2.00**. Hold the selected trigger to buffer frames, then press the shutter fully to save those frames along with the ensuing burst.
 
-[中英安装包和校验文件 / Download and checksums](https://github.com/zhuorantiancheng/a6700-precapture/releases/tag/v5.8.21) · [中文图文说明书](docs/manual/zh-CN.md) · [Illustrated English manual](docs/manual/en.md)
+[中英安装包和校验文件 / Download and checksums](https://github.com/zhuorantiancheng/a6700-precapture/releases/tag/v5.9.0) · [中文图文说明书](docs/manual/zh-CN.md) · [Illustrated English manual](docs/manual/en.md)
 
 ## 兼容性与 Pilot 依赖 / Compatibility and Pilot dependency
 
-- 相机需要预先安装 [Himpq/Pilot](https://github.com/Himpq/Pilot) 的 **AP 运行环境（ABI v2）和 CP UIPC v4 底座**。预拍需要电子快门和连拍。请在相机上确认型号、固件和两项底座的兼容性，其他机型或固件版本未经验证。
-- Requires the **Pilot AP runtime (ABI v2) and CP UIPC v4** on the camera. Pre-capture requires the electronic shutter and continuous shooting. Other bodies and firmware versions are unverified.
+- 相机需要预先安装 [Himpq/Pilot](https://github.com/Himpq/Pilot) 的 **AP 运行环境（ABI v2）和 CP UIPC v4 底座**。预拍支持电子快门 **Hi、Hi+**。Mid、Lo 使用原厂连拍。其他机型或固件版本未经验证。
+- Requires the **Pilot AP runtime (ABI v2) and CP UIPC v4** on the camera. Pre-capture supports electronic-shutter **Hi and Hi+**. Mid and Lo use normal continuous shooting. Other bodies and firmware versions are unverified.
 
 **Pilot 刷写风险与责任**\
 刷写 Pilot 底座会写入相机闪存。固件或补丁不匹配、写入中断或校验失败可能导致启动失败、设备变砖、数据丢失，并可能影响原厂保修或升级。请先备份数据，并按照 Pilot 上游文档操作。在适用法律允许的范围内，本项目及维护者不对安装、刷写、升级或恢复 Pilot 底座过程中产生的设备损坏、数据丢失或其他损失承担责任。
@@ -49,6 +49,7 @@ Enable **Pre-Capture → Trace**, reproduce the issue, then turn Trace off to sa
 在 Linux 或 WSL 中准备 GCC、AArch64 GNU 交叉编译工具和从合法来源取得的目标 glibc 2.25 库。令 `PILOT_A6700_LIB_DIR` 指向相机目标库目录，执行 `bash controller/build.sh`。两个模块生成到 `sd-package/pilot/`。\
 On Linux or WSL, install GCC and the AArch64 GNU cross-toolchain, obtain the target glibc 2.25 libraries, set `PILOT_A6700_LIB_DIR` to their directory, and run `bash controller/build.sh`. The two modules are built into `sd-package/pilot/`.
 
-v5.8.21 已通过宿主回归和 QEMU 菜单验证。本版开机半按、机身 1–3 的完整登记回读及长时间拍摄和回放仍待实体机复测。The v5.8.21 host regressions and QEMU menu checks passed. The startup half-press, full registration and recall across body slots 1–3, and extended shooting and playback still need physical-camera retesting. [v5.8.21 验证 / Validation](docs/v5.8.21/REPORT.md)
+v5.9.0 已通过宿主、原厂 CP 指令回放和包内控制器 ARM QEMU 验证。时间档位受当前缓冲容量限制，使用无损 RAW 时隐藏 2 槽选项。最终发布包的机身拍摄仍待复测。\
+v5.9.0 passed host, native CP instruction replay, and ARM QEMU controller checks. Available time presets follow the current buffer capacity. Lossless RAW omits the 2-slot reserve. Physical-camera shooting with the final package remains to be tested. [v5.9.0 验证 / Validation](docs/v5.9.0/REPORT.md)
 
 [上游许可、署名与声明 / Upstream licenses, attribution, and disclaimer](NOTICE.md)

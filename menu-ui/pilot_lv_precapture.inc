@@ -18,8 +18,9 @@ typedef void (*lv_init_layout_fn)(void *view, uint32_t screen,
                                   const uint8_t *layout, size_t count);
 
 static int g_lv_precapture_status;
-static int g_lv_precapture_icon_ready;
-static int g_lv_precapture_service_registered;
+static int g_lv_precapture_rendered_status[2];
+static int g_lv_precapture_presenter;
+static const char *g_lv_precapture_reason[2];
 static unsigned g_lv_precapture_displays;
 static void *g_lv_precapture_drawn[2];
 static lv_init_layout_fn g_orig_init_layout;
@@ -49,8 +50,9 @@ static void lv_precapture_init_layout(void *view, uint32_t screen,
     const int evf = (g_lv_precapture_displays & 2u) && address == g_appfw_base + APPFW_LV_EVF_LAYOUT_OFF;
     const uint32_t idx = evf ? APPFW_LV_EVF_PRECAPTURE_INDEX : APPFW_LV_LCD_PRECAPTURE_INDEX;
     uint8_t *copy = NULL;
-    if (__atomic_load_n(&g_lv_precapture_service_registered, __ATOMIC_ACQUIRE) &&
-        (lcd || evf) && idx < count && count <= 999u) {
+    if ((lcd || evf) && idx < count && count <= 999u) {
+        __atomic_store_n(&g_lv_precapture_rendered_status[evf], PILOT_PRECAPTURE_HIDDEN, __ATOMIC_RELEASE);
+        g_lv_precapture_drawn[evf] = NULL;
         const size_t row = idx * APPFW_VIEW_LAYOUT_ROW_SIZE;
         if (lv_precapture_layout_matches(layout + row, idx) &&
             layout[row + APPFW_VIEW_LAYOUT_CP_FLAG] == 1u) {
@@ -65,6 +67,12 @@ static void lv_precapture_init_layout(void *view, uint32_t screen,
         }
     }
     g_orig_init_layout(view, screen, copy ? copy : layout, count);
+    if (lcd || evf) {
+        char message[112];
+        snprintf(message, sizeof(message), "PILOT_LV_PRECAP_LAYOUT display=%s idx=%u ap_copy=%d",
+                 evf ? "EVF" : "LCD", idx, copy != NULL);
+        ui_log(message);
+    }
     free(copy);
 }
 
@@ -85,11 +93,14 @@ PilotStatus pilot_ui_set_precapture_status_v1(int status)
         return PILOT_STATUS_INVALID_ARGUMENT;
     if (!g_lv_ui_available)
         return PILOT_STATUS_DISABLED;
-    __atomic_store_n(&g_lv_precapture_service_registered, 1, __ATOMIC_RELEASE);
     const int old = __atomic_exchange_n(&g_lv_precapture_status, status, __ATOMIC_ACQ_REL);
-    if (status == PILOT_PRECAPTURE_HIDDEN)
-        __atomic_store_n(&g_lv_precapture_icon_ready, 0, __ATOMIC_RELEASE);
-    if (old != status)
+    const int display = __atomic_load_n(&g_lv_precapture_presenter, __ATOMIC_ACQUIRE);
+    if (old != status) {
+        for (int i = 0; i < 2; ++i)
+            __atomic_store_n(&g_lv_precapture_rendered_status[i], PILOT_PRECAPTURE_HIDDEN, __ATOMIC_RELEASE);
+    }
+    if (old != status || (status != PILOT_PRECAPTURE_HIDDEN &&
+        __atomic_load_n(&g_lv_precapture_rendered_status[display], __ATOMIC_ACQUIRE) != status))
         native_publish_display_update(APPFW_PRECAPTURE_STATUS_PROP);
     return PILOT_STATUS_OK;
 }
@@ -97,7 +108,23 @@ PilotStatus pilot_ui_set_precapture_status_v1(int status)
 __attribute__((visibility("default")))
 int pilot_ui_precapture_icon_ready_v1(void)
 {
-    return __atomic_load_n(&g_lv_precapture_icon_ready, __ATOMIC_ACQUIRE);
+    const int status = __atomic_load_n(&g_lv_precapture_status, __ATOMIC_ACQUIRE);
+    const int display = __atomic_load_n(&g_lv_precapture_presenter, __ATOMIC_ACQUIRE);
+    return status != PILOT_PRECAPTURE_HIDDEN &&
+           __atomic_load_n(&g_lv_precapture_rendered_status[display], __ATOMIC_ACQUIRE) == status;
+}
+
+static void lv_precapture_icon_result(int is_evf, const char *reason, int status)
+{
+    if (g_lv_precapture_reason[is_evf] == reason &&
+        __atomic_load_n(&g_lv_precapture_rendered_status[is_evf], __ATOMIC_ACQUIRE) == status)
+        return;
+    g_lv_precapture_reason[is_evf] = reason;
+    char message[128];
+    snprintf(message, sizeof(message), "PILOT_LV_PRECAP display=%s status=%d result=%s",
+             is_evf ? "EVF" : "LCD", status, reason);
+    ui_log(message);
+    __atomic_store_n(&g_lv_precapture_rendered_status[is_evf], status, __ATOMIC_RELEASE);
 }
 
 static void lv_apply_precapture_icon(void *presenter, int is_evf)
@@ -105,8 +132,14 @@ static void lv_apply_precapture_icon(void *presenter, int is_evf)
     const int active = __atomic_load_n(&g_lv_precapture_status, __ATOMIC_ACQUIRE);
     const int status = photo_key_still_view() && !native_fn_visible()
         ? active : PILOT_PRECAPTURE_HIDDEN;
-    if (!presenter || (!status && !g_lv_precapture_drawn[is_evf]))
+    if (!presenter)
         return;
+    __atomic_store_n(&g_lv_precapture_presenter, is_evf, __ATOMIC_RELEASE);
+    if (!status && !g_lv_precapture_drawn[is_evf]) {
+        if (active)
+            lv_precapture_icon_result(is_evf, "view_inactive", PILOT_PRECAPTURE_HIDDEN);
+        return;
+    }
 
     const uint32_t idx = is_evf ? APPFW_LV_EVF_PRECAPTURE_INDEX : APPFW_LV_LCD_PRECAPTURE_INDEX;
     const uintptr_t layout_off = is_evf ? APPFW_LV_EVF_LAYOUT_OFF : APPFW_LV_LCD_LAYOUT_OFF;
@@ -115,33 +148,44 @@ static void lv_apply_precapture_icon(void *presenter, int is_evf)
     const uint8_t *p = presenter;
     uint8_t *view = *(uint8_t **)(p + 8u);
     const uint8_t *model = *(const uint8_t **)(p + 16u);
-    if (!view || model != view + 16u || (uintptr_t)layout != g_appfw_base + layout_off)
+    if (!view || model != view + 16u || (uintptr_t)layout != g_appfw_base + layout_off) {
+        lv_precapture_icon_result(is_evf, "layout", PILOT_PRECAPTURE_HIDDEN);
         return;
+    }
 
     const uintptr_t *view_vtable = *(const uintptr_t **)view;
     const uint64_t count = *(uint64_t *)(view + APPFW_VIEW_WIDGET_COUNT_OFF);
     if (!view_vtable || view_vtable[6] != g_appfw_base + APPFW_VIEW_MODEL_GET_OFF ||
-        count <= idx || count > 999u)
+        count <= idx || count > 999u) {
+        lv_precapture_icon_result(is_evf, "view_model", PILOT_PRECAPTURE_HIDDEN);
         return;
+    }
     const uint8_t *record = layout + idx * APPFW_VIEW_LAYOUT_ROW_SIZE;
     const uintptr_t *entry = (const uintptr_t *)(model + idx * 0x18u);
     if (!lv_precapture_layout_matches(record, idx) ||
-        entry[0] != *(const uintptr_t *)(g_appfw_base + APPFW_LV_PRECAPTURE_PICTURE_TYPE))
+        entry[0] != *(const uintptr_t *)(g_appfw_base + APPFW_LV_PRECAPTURE_PICTURE_TYPE)) {
+        lv_precapture_icon_result(is_evf, "picture_type", PILOT_PRECAPTURE_HIDDEN);
         return;
+    }
 
     void *widget = *(void **)(view + APPFW_VIEW_WIDGETS_OFF + idx * 8u);
-    if (!widget || entry[2] != (uintptr_t)widget + APPFW_LV_PICTURE_PARAM_OFF)
+    if (!widget || entry[2] != (uintptr_t)widget + APPFW_LV_PICTURE_PARAM_OFF) {
+        lv_precapture_icon_result(is_evf, "missing_widget", PILOT_PRECAPTURE_HIDDEN);
         return;
+    }
     const uintptr_t *vtable = *(const uintptr_t **)widget;
     if (!vtable || vtable[0x140u / 8u] != g_appfw_base + APPFW_LV_PICTURE_PARAM_GET_OFF ||
-        vtable[0x150u / 8u] != g_appfw_base + APPFW_LV_PICTURE_UPDATE_OFF)
+        vtable[0x150u / 8u] != g_appfw_base + APPFW_LV_PICTURE_UPDATE_OFF) {
+        lv_precapture_icon_result(is_evf, "widget_methods", PILOT_PRECAPTURE_HIDDEN);
         return;
+    }
     lv_text_widget_update_fn update = (lv_text_widget_update_fn)vtable[0x150u / 8u];
 
     if (!status) {
         if (g_lv_precapture_drawn[is_evf] == widget)
             update(widget);
         g_lv_precapture_drawn[is_evf] = NULL;
+        lv_precapture_icon_result(is_evf, "hidden", PILOT_PRECAPTURE_HIDDEN);
         return;
     }
 
@@ -158,5 +202,5 @@ static void lv_apply_precapture_icon(void *presenter, int is_evf)
     *rid = stock;
     g_lv_precapture_drawn[is_evf] = widget;
     if (__atomic_load_n(&g_lv_precapture_status, __ATOMIC_ACQUIRE) == status)
-        __atomic_store_n(&g_lv_precapture_icon_ready, 1, __ATOMIC_RELEASE);
+        lv_precapture_icon_result(is_evf, "drawn", status);
 }

@@ -155,6 +155,19 @@ PATCH_BYTES = {
     ADDR_AFAE44: encode_thumb2_bw(ADDR_AFAE44, HOOK_LAMP_FILTER_VA),
 }
 
+for site, name, stock in (
+    (0x00AF559E, "CP_HOOK_DRIVE_START_TARGET", "b0b502af"),
+    (0x0046A0EE, "CP_HOOK_DRIVE_KIND_TARGET", "95f8370d"),
+    (0x003497A0, "CP_HOOK_DRIVE_CHANGE_TARGET", "90f83200"),
+    (0x004A964C, "CP_HOOK_SHUTTER_SWITCH_TARGET", "9af8f120"),
+    (0x0047A740, "CP_HOOK_TS_CLASS_TARGET", "b0b502af"),
+):
+    target = _hdr_u32(name, 0)
+    if target:
+        PATCH_BYTES[site] = encode_thumb2_bw(site, target)
+        STOCK_BYTES[site] = bytes.fromhex(stock)
+
+
 # Verify v5.7.1 hook blob uses ARMv7 SMP barriers/atomics (NO mrs/cpsid/msr!)
 def find_hook_priv_insns(blob: bytes):
     md = Cs(CS_ARCH_ARM, CS_MODE_THUMB)
@@ -225,6 +238,8 @@ class A6700CpSim:
 
         # Arena allocator cursor (starts at ARENA_BASE + 0x1000)
         self.arena_cur = ARENA_BASE + 0x1000
+        self.u32_w(0x015BF484, 1)  # Hi+ drive fixture
+        self.u32_w(0x015BF488, 3)
         self.uipc_msg_addr = ARENA_BASE + 0x400
         self.uipc_seq = 1
 
@@ -352,6 +367,7 @@ class A6700CpSim:
         self.u32_w(STATE_BASE + 0x04, flags)
         self.u32_w(STATE_BASE + 0x08, headroom)
         self.u32_w(STATE_BASE + 0x0C, min_keep)
+        self.u32_w(STATE_BASE + 0x1C0, 1)  # default armed Hi+ drive fixture
 
     def read_hook_state(self) -> dict:
         names = [
@@ -436,9 +452,10 @@ class A6700CpSim:
     def _stub_stage6_submit_ts(self, mu):
         # 0x00AF40EC(work_item, stage=6, 0)
         wi = mu.reg_read(A.UC_ARM_REG_R0)
+        self.u32_w(wi + 0x20, mu.reg_read(A.UC_ARM_REG_R1))
         self.stage6_submissions.append(("timeshift", wi))
         self._rec_frame(wi, "submitted_stage6")
-        self._return_from_stub(mu, 0)
+        self._return_from_stub(mu, 1)
 
     def _stub_stage6_submit_norm(self, mu):
         # 0x0047C700(work_item)
@@ -625,21 +642,13 @@ class A6700CpSim:
         # Verify exact bytes landed in CP RAM cave
         assert bytes(self.mu.mem_read(HOOKS_CODE_BASE, len(HOOKS_BLOB))) == HOOKS_BLOB
         # Atomically arm all 4 x 4-byte branch hooks in a SINGLE v4 batch!
-        self.send_uipc_v4_batch([
-            (ADDR_STAGE5_HOOK_SITE, PATCH_BYTES[ADDR_STAGE5_HOOK_SITE]),
-            (ADDR_VDF_HOOK_SITE, PATCH_BYTES[ADDR_VDF_HOOK_SITE]),
-            (ADDR_TS_PRUNE_SITE, PATCH_BYTES[ADDR_TS_PRUNE_SITE]),
-            (ADDR_AFAE44, PATCH_BYTES[ADDR_AFAE44]),
-        ])
+        self.send_uipc_v4_batch(list(PATCH_BYTES.items()))
+
 
     def disarm_hooks_via_uipc_v4(self) -> None:
         """Atomically restore original 4 x 4-byte instructions via UIPC v4!"""
-        self.send_uipc_v4_batch([
-            (ADDR_STAGE5_HOOK_SITE, STOCK_BYTES[ADDR_STAGE5_HOOK_SITE]),
-            (ADDR_VDF_HOOK_SITE, STOCK_BYTES[ADDR_VDF_HOOK_SITE]),
-            (ADDR_TS_PRUNE_SITE, STOCK_BYTES[ADDR_TS_PRUNE_SITE]),
-            (ADDR_AFAE44, STOCK_BYTES[ADDR_AFAE44]),
-        ])
+        self.send_uipc_v4_batch(list(STOCK_BYTES.items()))
+
 
     def make_frame(self, frame_id: int, kind: int = 2, bbc: int = 0,
                    ts_ticks: int = 100000, raw_fmt: int = 0x00050504) -> tuple:
@@ -1097,7 +1106,7 @@ def main():
     check(pf_w["vdf_display"] == 1 and pf_w["capture_complete_46a5d9"] == 1 and sim.read_hook_state()["active_tokens"] == 0,
           "Token keyed on (frame_obj, frame_id) matched across distinct Stage 4 / Stage 6 work_item structs!")
 
-    # Deliberately overflow 32-slot ring (34 publishes without consume) -> bounded wrap, overwrite counter == 2
+    # Fill the 32-slot ring without consuming: extra frames use stock completion.
     sim.init_hook_state(flags=0xF, headroom=6, min_keep=2)
     for k in range(34):
         fobj_o, wi_o = sim.make_frame(frame_id=950 + k, kind=2, bbc=0)
@@ -1105,8 +1114,8 @@ def main():
         sim.u32_w(wi_o + 0x20, 4)
         sim.call_thumb(ADDR_AF98C2, r0=wi_o, check_callee_saved=True)
     st_o = sim.read_hook_state()
-    check(st_o["vdf_pub"] == 34 and st_o["vdf_overwrite"] == 2 and st_o["active_tokens"] == 32,
-          f"32-slot ring bounded wrap safe: pub={st_o['vdf_pub']} overwrite={st_o['vdf_overwrite']} active={st_o['active_tokens']}")
+    check(st_o["vdf_pub"] == 32 and st_o["vdf_overwrite"] == 0 and st_o["active_tokens"] == 32,
+          f"32-slot ring preserves older owners: pub={st_o['vdf_pub']} overwrite={st_o['vdf_overwrite']} active={st_o['active_tokens']}")
 
     # ------------------------------------------------------------------
     # TEST 12: Fault Safety (NULL pointers) + Live UIPC v4 Disarm Revert!

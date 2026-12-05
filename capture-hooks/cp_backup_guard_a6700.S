@@ -1,4 +1,4 @@
-/* Keep the Stage 4 enable bit out of Sony's backup of CP record 0x30072.
+/* Keep active frame and trigger controls out of Sony's backup of record 0x30072.
  * Two original calls copy the 256-byte G record: into BK RAM under lock,
  * and into the optional backup notification packet. Only edit the copy. */
     .syntax unified
@@ -9,18 +9,17 @@
     .global cp_backup_ram_copy
     .thumb_func
 cp_backup_ram_copy:
-    movw    ip, #0x72
-    movt    ip, #0x3
-    cmp     sb, ip                  /* Backup_write's record key */
-    beq     .Lcheck_source
-    b       .Lstock_copy
+    mov     r3, sb                  /* Backup_write's record key */
+    b       .Lcheck_key
 
     .global cp_backup_notify_copy
     .thumb_func
 cp_backup_notify_copy:
+    mov     r3, sl                  /* Notification's record key */
+.Lcheck_key:
     movw    ip, #0x72
     movt    ip, #0x3
-    cmp     sl, ip                  /* Backup notification's record key */
+    cmp     r3, ip
     bne     .Lstock_copy
 
 .Lcheck_source:
@@ -33,9 +32,21 @@ cp_backup_notify_copy:
     push    {r4, lr}
     mov     r4, r0
     blx     stock_backup_memcpy
-    ldrb.w  r1, [r4, #0xf0]
+    adds    r4, #0xf0
+    ldrb    r1, [r4]
     bic     r1, r1, #0x10
-    strb.w  r1, [r4, #0xf0]
+    strb    r1, [r4]
+    ldrb    r1, [r4, #1]
+    cmp     r1, #0x11
+    beq     .Lclear_trigger
+    cmp     r1, #0x21
+    beq     .Lclear_trigger
+    cmp     r1, #0x41
+    bne     .Lreturn
+.Lclear_trigger:
+    bic     r1, r1, #1
+    strb    r1, [r4, #1]
+.Lreturn:
     pop     {r4, pc}
 
 .Lstock_copy:

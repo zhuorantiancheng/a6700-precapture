@@ -2,6 +2,7 @@
 import hashlib
 import struct
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -26,9 +27,10 @@ def c_array(name, payload):
 
 def main():
     src = Path(__file__).resolve().parent
-    stock = (src.parents[1] / "references/sony-a6700/cpapp-b-61b7fe5c.bin").read_bytes()
+    stock_path = Path(sys.argv[1]) if len(sys.argv) > 1 else src.parent / "references/sony-a6700/cpapp-b-61b7fe5c.bin"
+    stock = stock_path.read_bytes()
     image_base = 0x00108000
-    code = 0x00551800
+    code = 0x00551BF8
     memcpy = 0x00612240
     assert 0x00551200 + (src / "cp_hooks_a6700.bin").stat().st_size <= code
     for address, expected in ((0x10DF5F0, 0x0199EEA0), (0x10DF638, 0x30072),

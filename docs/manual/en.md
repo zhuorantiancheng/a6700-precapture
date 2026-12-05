@@ -1,14 +1,33 @@
-# α6700 Pre-Capture v5.8.21 User Manual
+# α6700 Pre-Capture v5.9.0 User Manual
+
+After changing image quality or buffer reserve, pre-capture uses the final camera setting. Release the shutter before changing the range. Pre-capture supports electronic-shutter Hi and Hi+.
+
+Update both the pre-capture controller and the Pilot menu. Range choices depend on the image format, available buffer units and burst rate. If a reserve change makes the current range unavailable, it falls back automatically. Lossless RAW omits the 2-unit option. Time mode also enforces the available frame limit.
+
+Pre-capture is available in electronic-shutter Hi and Hi+. Mid and Lo reject manual enable and startup recall. After a downshift, new pre-capture is blocked while the previous shutter event and any buffered work finish. Returning to Hi or Hi+ can restore the saved setting.
+
+
+For a Hi half-press freeze, enable pre-capture, turn on Trace, and wait for live view and pre-capture standby before half-pressing once. Keep precap_trace.txt, stage4_log.txt, their .prev.txt copies, and module.log if present. CP_FIRST lines capture the initial shutter dispatch, frame classification and live-view processing.
+
+The capture hooks stay installed when switching between Hi+ and Hi. Pre-capture resumes when the previous half-press ends and its frames drain.
+
+In Hi, pre-capture frames arriving before the capture state is ready are released by the stock discard sequence. Ready frames continue to buffer.
+
+This build fixes ordinary capture on a Hi half-press and keeps pre-capture in Hi and Hi+.
+
+This candidate supports pre-capture in Hi+ and Hi. After a drive change, it waits for shutter release and the previous capture pipeline to drain before resuming. Mid and Lo use stock capture. Fully power off the camera before replacing the module.
 
 [简体中文](zh-CN.md)
 
-For **Sony ILCE-6700 (α6700), firmware Ver.2.00**. This guide covers the v5.8.21 pre-release. Screenshots show the factory menus running the release modules in QEMU, with some values set for illustration. The startup half-press, body-slot registration, and extended shooting and playback still need physical-camera retesting for this release.
+For **Sony ILCE-6700 (α6700), firmware Ver.2.00**. This guide covers v5.9.0. The v5.8.21 QEMU screenshots show the factory menus with some settings chosen for illustration. The startup half-press, body-slot registration, and extended shooting and playback still need physical-camera retesting for this release.
 
 ## 1. Install or update
 
+The startup check reads the CP capture and notification controls without modifying them. Regular photo modes and body memory slots MR1–3 restore their saved Pre-Capture state once the module is ready, the shutter is released, and the camera is idle. Disarming while the shutter is half-pressed waits for the release so the stock release message is preserved. The controller logs `PRECAP_BOOT_RESIDUAL_LOCK` and blocks activation if it finds an old trigger or notification bypass.
+
 The camera must already have the [Himpq/Pilot](https://github.com/Himpq/Pilot) AP runtime (ABI v2) and CP UIPC v4. Flashing Pilot writes to camera flash. An interrupted write, incompatible patch, or verification failure can cause boot failure, brick the camera, or cause data loss. Check supported versions and risks in the upstream documentation. To the extent permitted by applicable law, this project and its maintainers are not liable for losses arising from installation, flashing, updating, or recovery of the Pilot base.
 
-1. Download and extract the [v5.8.21 bilingual package](https://github.com/zhuorantiancheng/a6700-precapture/releases/tag/v5.8.21). Compare the ZIP's SHA-256 with the checksum asset. Use `Get-FileHash -Algorithm SHA256 <ZIP path>` in PowerShell, or run `sha256sum -c SHA256SUMS` at the extracted archive root on Linux to check the extracted files.
+1. Extract this candidate package. Compare the ZIP's SHA-256 with the supplied checksum file. Use `Get-FileHash -Algorithm SHA256 <ZIP path>` in PowerShell, or run `sha256sum -c SHA256SUMS` at the extracted archive root on Linux to check the extracted files.
 2. Power off the camera, remove the SD card, and back up its entire `pilot/` directory, including existing settings and modules.
 3. Copy both `pilot/pilot_menu_ui.so` and `pilot/pilot_precapture_ctrl.so` to `pilot/` at the root of the SD card. You can keep the offline manual on your computer.
 4. Use the supplied `pilot/modules.json` if the card has none. Otherwise merge the two entries below into the existing file, keeping the other modules and settings. List the menu module before the controller. Keep one entry per module. Preserve `pilot/modules/pilot_precapture_ctrl/config.json` when updating. It stores pre-capture states and assignments.
@@ -29,7 +48,7 @@ The camera must already have the [Himpq/Pilot](https://github.com/Himpq/Pilot) A
 ## 2. Take your first burst
 
 1. Start in **S or A** mode. Select the electronic shutter and continuous shooting, such as **Hi+**. Choose **5 Frames**, **Half-Press (S1)**, and **Safe (6, Rec.)**.
-2. Turn **Pre-Capture** on, return to live view, and wait for the pre-capture icon. When restoring pre-capture on startup, activation also waits for the shutter button to be released. Half-pressing while the icon is loading still focuses normally. If you held the shutter button during startup, release it before pressing again.
+2. Turn **Pre-Capture** on, return to live view, and wait for the pre-capture icon. The module requests the white standby icon after the activation is verified. It retries the display notification while the icon has yet to render. An automatic recall waits for an idle shutter. If a half-press overlaps a verified enable write, the controller keeps the trigger active for the native shutter release. If the write state cannot be verified, the controller preserves the trigger and locks further capture changes until restart.
 3. Hold the shutter halfway down to buffer frames. Press it fully when you want to save the buffered frames along with the ensuing burst. Release the half-press without pressing fully to discard that buffer.
 4. Release the shutter, wait for the card write to finish, then press Playback. Start with a short burst and check the captured images, remaining shot count, and playback.
 
@@ -42,7 +61,7 @@ The camera must already have the [Himpq/Pilot](https://github.com/Himpq/Pilot) A
 | **Pre-Capture** | Turns pre-capture on or off. Requires electronic shutter and continuous shooting. If the module switches the shutter from mechanical to electronic, turning pre-capture off attempts to restore mechanical shutter in that mode. If you started with electronic shutter, it stays selected. |
 | **Range** | Choose 0.1, 0.2, 0.3, 0.5, 0.8, or 1.0 seconds, or 5 or 10 frames. Existing 15-frame settings revert to 5 frames. Actual counts depend on burst speed, format, and available buffer space. |
 | **Trigger** | Choose **Half-Press (S1)**, **AF-ON Button**, or **S1 or AF-ON**. Hold the trigger to buffer frames and press the shutter fully to save. |
-| **RAW Reserve** | Choose **Strict (8)**, **Safe (6, Rec.)**, **Balanced (4)**, or **Max (2 Slots)**. A larger reserve leaves more room for the burst. A smaller reserve may retain more RAW frames before release and makes repeated bursts more likely to hit buffer limits. |
+| **RAW Reserve** | **Strict (8)**, **Safe (6, Rec.)**, **Balanced (4)**, or **Max (2 Slots)**. One frame can occupy several units. The effective reserve fits at least two frames. Lossless RAW omits 2 Slots. |
 | **Trace** | Turn on for troubleshooting, reproduce the issue, and turn it off to save the trace. Leave it off for normal shooting. |
 | **Module Info & Switch** | Shows the module details and load-on-boot setting. See section 6 to disable the module. |
 
@@ -83,7 +102,7 @@ The camera must already have the [Himpq/Pilot](https://github.com/Himpq/Pilot) A
 1. In a regular photo mode such as S or A, set your shooting parameters and the pre-capture switch. Open **Shooting → Shooting Mode → Camera Set. Memory**.
 2. On the **MR Memory** page, select body slot **1, 2, or 3**. **PreCap ON** appears in the lower left when the settings being registered have pre-capture enabled. The area is blank when the switch is off.
 3. Press **OK**. When the state is saved to SD, the camera shows the MR slot and its pre-capture state. If you see `MR PreCap save failed`, check that the card is writable and try again. To change a slot's saved pre-capture state, register the slot again.
-4. Switching to a registered body slot recalls its own pre-capture switch. Returning to a regular photo mode restores the shared switch state for regular modes. The camera's M1–M4 card slots retain their factory behavior. This module remembers pre-capture for body slots 1–3. Use the same SD card with the saved settings when checking recall.
+4. Regular photo modes share one saved Pre-Capture switch. MR1–3 each have their own saved switch. A successful manual toggle updates that mode on the card. The native registration menu can still save Pre-Capture together with the other camera settings. The camera's M1–M4 card slots retain their factory behavior. This module remembers pre-capture for body slots 1–3. Use the same SD card with the saved settings when checking recall.
 
 ![Camera Set. Memory in the Shooting menu](images/en/memory-menu.png)
 
@@ -92,12 +111,23 @@ The camera must already have the [Himpq/Pilot](https://github.com/Himpq/Pilot) A
 ## 6. Disable and troubleshoot
 
 - **No pre-capture icon.** Release the trigger and check photo mode, electronic shutter, and continuous drive. Check that both modules are listed for loading. If the startup check refuses to enable pre-capture, verify the camera firmware and both parts of the Pilot runtime.
-- **Unexpected shot count, interrupted burst, or stalled playback.** Stop shooting, release the shutter, and wait for the card activity indicator to go out. Turn off pre-capture and check regular shooting.
+- **Unexpected shot count, interrupted burst, or stalled playback.** Stop shooting, release the shutter, and wait for the card activity indicator to go out. Turn off pre-capture and check regular shooting. Include dial mode, shutter type, whether you restarted, and steps to reproduce in a report. Trace writes `precap_trace.txt` to the module directory, where you may also find `stage4_log.txt`. Redact sensitive details before sharing.
 - **Disable or remove the module.** With the camera idle, turn off pre-capture and disable the controller under **Module Info & Switch**. Reboot to check it is no longer loaded, then power off, back up the card, and remove its entry from the load list. Keep Menu UI if any other modules depend on it. Use the upstream instructions for Pilot base removal.
 
-## 7. Capture logs and report a bug
 
-1. Turn on **Setup → Operation Customize → Pilot → Pre-Capture → Trace** and reproduce the issue once with the same settings. Trace turns off on reboot.
-2. If the camera responds, turn **Trace** off to save the session summary. Wait for card activity to finish and power off before removing the card. Copy `precap_trace.txt` and `stage4_log.txt` from `pilot/modules/pilot_precapture_ctrl/`. Include Pilot's `module.log` if available.
-3. Open the [Pre-Capture bug report form](https://github.com/zhuorantiancheng/a6700-precapture/issues/new?template=precapture-bug.yml). Include firmware and pre-capture package versions, shooting settings, steps to reproduce, and expected and actual behavior. Drag the logs into **Log files**, or attach a ZIP containing only the logs. Issues and their attachments are public. Remove serial numbers and private paths from your copies first.
-4. If the issue occurs before the menu is available or a freeze prevents you from turning Trace off, submit the steps and any existing logs and explain what happened.
+## Tracing unexpected shots
+
+To check regular shooting with Pre-Capture off, save it off in S or A before cold startup. Start Collect Mode, then half-press and release once in live view. To check MR recall, switch Pre-Capture on in one body slot and off in another. Cold-start in each slot with the same SD card and check that it restores its saved switch state once the camera is ready and the shutter is released. Stop collecting and keep `stage4_log.txt` and `precap_trace.txt`. The new `[SHUTTER]` entries sample both shutter button states, the native capture trigger source and the shooting state.
+
+
+## Event log and detailed Trace
+
+The module writes key events to `stage4_log.txt` with Trace off, including startup, memory recall,
+pre-capture state changes, warnings and errors. A restart or log rollover preserves the immediate
+previous event file as `stage4_log.prev.txt`.
+
+Enable Trace to record detailed shutter, queue, buffer, and playback samples in `precap_trace.txt`.
+The previous file is `precap_trace.prev.txt`. After an issue, save both current and previous files
+from `pilot/modules/pilot_precapture_ctrl/` and include `pilot/module.log` if present.
+A hard freeze or power loss may interrupt the final write. These files preserve the events written
+before the interruption.

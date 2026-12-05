@@ -272,6 +272,7 @@ typedef struct {
     char module_name[64];
     PilotUiOption *options;
     size_t count;
+    PilotUiChoiceMaskFn choice_mask;
 } PilotModOptReg;
 
 static PilotModOptReg g_opt_registry[PILOT_LIST_ITEMS_MAX];
@@ -1090,6 +1091,8 @@ static PilotStatus register_options_locked(const char *module_name,
     }
     reg->options = options;
     reg->count = option_count;
+    if (!options)
+        reg->choice_mask = NULL;
     return PILOT_STATUS_OK;
 }
 
@@ -1112,6 +1115,17 @@ PilotStatus pilot_ui_register_options_v1(const char *module_name,
              module_name, option_count);
     ui_log(msg);
     return PILOT_STATUS_OK;
+}
+
+__attribute__((visibility("default")))
+PilotStatus pilot_ui_register_choice_mask_v1(const char *module_name, PilotUiChoiceMaskFn mask)
+{
+    pthread_mutex_lock(&g_lock);
+    PilotModOptReg *reg = find_module_opt_reg(module_name);
+    if (reg)
+        reg->choice_mask = mask;
+    pthread_mutex_unlock(&g_lock);
+    return reg ? PILOT_STATUS_OK : PILOT_STATUS_NOT_FOUND;
 }
 
 static PilotModOptHelpReg *find_module_opt_help_reg(const char *module_name)
@@ -2328,6 +2342,8 @@ static int pilot_pop_to_root_list(void *ctrl)
     return 1;
 }
 
+static uint32_t g_2a7_choice_source[PILOT_OPT_CHOICES_MAX];
+
 static void pilot_2a7_apply_selection(uint32_t choice_index)
 {
     size_t mod_idx = g_pilot_2a7_mod_idx;
@@ -2339,17 +2355,20 @@ static void pilot_2a7_apply_selection(uint32_t choice_index)
     if (!reg || !reg->options || row_idx >= reg->count)
         return;
     PilotUiOption *opt = &reg->options[row_idx];
+    if (choice_index >= g_pilot_2a7_choice_count)
+        return;
+    choice_index = g_2a7_choice_source[choice_index];
     if (opt->kind == PILOT_UI_OPT_BOOL) {
         opt->value = (choice_index == 0u) ? 1 : 0;
     } else if (opt->kind == PILOT_UI_OPT_ENUM && choice_index < opt->choice_count) {
+        if (reg->choice_mask && !(reg->choice_mask(row_idx) & (1u << choice_index)))
+            return;
         opt->value = (int32_t)choice_index;
     }
     if (opt->on_change)
         opt->on_change(opt, opt->user);
-    format_option_list_value(g_mod_opt_values[mod_idx][row_idx],
-                             sizeof(g_mod_opt_values[mod_idx][row_idx]),
-                             opt);
-    g_list_val_strings[row_idx] = g_mod_opt_values[mod_idx][row_idx];
+    /* A reserve choice can also change the window shown on another row. */
+    (void)build_module_opt_list_page((void *)(uintptr_t)mod_idx);
     char msg[160];
     snprintf(msg, sizeof(msg), "PILOT_UI_2A7_SET mod=%s opt=%s val=%d",
              g_mod_names[mod_idx], opt->label ? opt->label : "?", opt->value);
@@ -2369,14 +2388,30 @@ static int pilot_open_2a7_picker(void *ctrl, size_t mod_idx, size_t row_idx,
     if (!go)
         return 0;
 
+    const char *enabled_choices[PILOT_OPT_CHOICES_MAX];
+    const char *enabled_help[PILOT_OPT_CHOICES_MAX];
+    PilotModOptReg *reg = find_module_opt_reg(g_mod_names[mod_idx]);
+    const uint32_t mask = reg && reg->choice_mask ? reg->choice_mask(row_idx) : UINT32_MAX;
+    size_t enabled = 0;
+    uint32_t enabled_index = 0;
+    for (size_t i = 0; i < count && i < PILOT_OPT_CHOICES_MAX; ++i) {
+        if (i < 32u && !(mask & (1u << i)))
+            continue;
+        if (i == current_index)
+            enabled_index = (uint32_t)enabled;
+        g_2a7_choice_source[enabled] = (uint32_t)i;
+        enabled_choices[enabled] = choices[i];
+        enabled_help[enabled] = (help && help->choice_descs && i < help->choice_desc_count)
+            ? help->choice_descs[i] : NULL;
+        ++enabled;
+    }
+    if (!enabled)
+        return 1;
+
     pilot_2a7_prepare_choices(title,
                               help ? help->desc : NULL,
                               help ? help->extra_hint : NULL,
-                              choices,
-                              help ? help->choice_descs : NULL,
-                              help ? help->choice_desc_count : 0u,
-                              count,
-                              current_index);
+                              enabled_choices, enabled_help, enabled, enabled, enabled_index);
     g_pilot_2a7_mod_idx = mod_idx;
     g_pilot_2a7_row_idx = row_idx;
     g_pilot_2a7_active = 1;
@@ -2442,16 +2477,25 @@ static int pilot_handle_opt_list_click(void *ctrl, size_t row_idx)
                                   opt->label ? opt->label : s->option_default,
                                   help, opt->choices, opt->choice_count, cur))
             return 1;
-        opt->value = (int32_t)(((size_t)cur + 1u) % opt->choice_count);
+        if (!reg->choice_mask) {
+            opt->value = (int32_t)((cur + 1u) % opt->choice_count);
+        } else {
+            const uint32_t mask = reg->choice_mask(row_idx);
+            for (size_t step = 1; step < opt->choice_count; ++step) {
+                const size_t next = ((size_t)cur + step) % opt->choice_count;
+                if (next < 32u && (mask & (1u << next))) {
+                    opt->value = (int32_t)next;
+                    break;
+                }
+            }
+            if (opt->value == (int32_t)cur)
+                return 1;
+        }
     } else {
         opt->value += 1;
     }
     if (opt->on_change)
         opt->on_change(opt, opt->user);
-    format_option_list_value(g_mod_opt_values[mod_idx][row_idx],
-                             sizeof(g_mod_opt_values[mod_idx][row_idx]),
-                             opt);
-    g_list_val_strings[row_idx] = g_mod_opt_values[mod_idx][row_idx];
 
     char msg[160];
     snprintf(msg, sizeof(msg), "PILOT_UI_OPT_ACT mod=%s opt=%s val=%d",
@@ -2459,11 +2503,7 @@ static int pilot_handle_opt_list_click(void *ctrl, size_t row_idx)
              opt->label ? opt->label : "?", opt->value);
     ui_log(msg);
 
-    if (g_orig_set_string_cstr && g_list_val_sprites[row_idx])
-        g_orig_set_string_cstr(g_list_val_sprites[row_idx],
-                               g_list_val_strings[row_idx]);
-    if (g_active_293_view && g_orig_view_update_293)
-        g_orig_view_update_293(g_active_293_view, 1u);
+    refresh_active_list_sprites();
     return 1;
 }
 

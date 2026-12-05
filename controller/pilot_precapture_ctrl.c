@@ -19,7 +19,7 @@
  *   - Safe OFF: immediately clears G+0xF0..0xF3 even while queue drains (keeps
  *     hooks armed so in-flight kind==2 frames complete without double VDF).
  *   - Explicit "Unhook CP RAM": verifies idle queue + 0 active VDF tokens, then
- *     restores all 4 x 4B stock instructions in reverse order and zeroes caves.
+ *     restores all 4-byte stock instructions in reverse order and zeroes caves.
  */
 
 #define _GNU_SOURCE
@@ -44,7 +44,6 @@
  * sync with the layout, so arming verifies it reads back as zero and fails
  * closed otherwise instead of silently writing into executed code. */
 #define FIX_PING_ADDR      0x0055151Cull
-static int g_ping_used = 0;   /* a ping reached CP this session */
 struct ap_batch_view {
     uint64_t registered;
     int64_t notified;
@@ -85,16 +84,20 @@ static int fix_sites_restore(const PilotApi *api, char *out, size_t cap);
 #include <time.h>
 #include <unistd.h>
 
-#define STAGE4_VERSION        "stage4-precap-v5.8.20-boot-focus"
+#define STAGE4_VERSION        "stage4-precap-v5.9.0"
 #define MODULE_UI_NAME        "pilot_precapture_ctrl.so"
 #define CONFIG_FILE_NAME      "config.json"
 #define LOG_FILE_NAME         "stage4_log.txt"
+#define LOG_PREVIOUS_NAME     "stage4_log.prev.txt"
 #define TRACE_FILE_NAME       "precap_trace.txt"
+#define TRACE_PREVIOUS_NAME   "precap_trace.prev.txt"
 #define KILL_SWITCH_FILE      "SAFE_STOP"
 
 /* Upper bound on one trace file. A collect session left running for hours would
  * otherwise grow without limit; the cap is announced in the file itself. */
 #define TRACE_BYTE_CAP        (512u * 1024u)
+/* Both legacy files fit within this limit when written by one session. */
+#define LOG_ARCHIVE_CAP       (TRACE_BYTE_CAP + 1024u)
 
 #define MAX_LOG_LINES         1200u
 #define COLLECT_SAMPLE_MS       100u  /* collector poll period */
@@ -134,6 +137,9 @@ struct play_gate_input {
     uint8_t blocks_when_nz;/* 1: nonzero refuses; 0: refuses when == blocks_eq */
     uint32_t blocks_eq;
 };
+
+#define APPFW_MEMORY_S1_OFF 0x08D7E0A0u /* Native LOCK/S1, property 0x1003 */
+#define APPFW_MEMORY_S2_OFF 0x08D7E0DCu /* Native full-press, property 0x1006 */
 
 /* Gate input indices. The order must match kPlayGate below. */
 enum {
@@ -421,12 +427,12 @@ static const struct cp_anchor kCpCoreAnchors[] = {
     { "pid_4172",    0x008BF4B0ull, { 0x01,0x20,0x70,0x47,0x01,0x20,0x70,0x47 } },
     { "pid_4173",    0x008BF4B4ull, { 0x01,0x20,0x70,0x47,0xf0,0xb5,0x03,0xaf } },
     { "ts_dispatch", 0x0046E808ull, { 0xf0,0xb5,0x03,0xaf,0x2d,0xe9,0x00,0x07 } },
-    { "kind2_prod",  0x0046A0EEull, { 0x95,0xf8,0x37,0x0d,0x00,0x28,0x46,0xf2 } },
+    { "kind2_resume",  0x0046A0F2ull, { 0x00,0x28,0x46,0xf2,0xf0,0x60,0x18,0xbf } },
 };
 
-/* --- Stage 4 CP RAM 4-byte hook sites (ordered for safe ARM: 0..3; UNHOOK: 3..0) --- */
-#define CP_HOOK_SITE_COUNT 4u
-#define CP_HOOK_ALL_MASK   0xFu
+/* --- Stage 4 CP RAM hook sites (installed in order, removed in reverse) --- */
+#define CP_HOOK_SITE_COUNT 9u
+#define CP_HOOK_ALL_MASK   ((1u << CP_HOOK_SITE_COUNT) - 1u)
 
 struct cp_hook_site {
     const char *name;
@@ -435,7 +441,54 @@ struct cp_hook_site {
     uint8_t patch[4];
 };
 
+#define CP_WORD_BYTES(word) { (uint8_t)(word), (uint8_t)((word) >> 8u), \
+    (uint8_t)((word) >> 16u), (uint8_t)((word) >> 24u) }
+
 static const struct cp_hook_site kCpHookSites[CP_HOOK_SITE_COUNT] = {
+    {
+        "drive_start",
+        (uint64_t)CP_HOOK_DRIVE_START_SITE,
+        {
+            (uint8_t)(CP_HOOK_DRIVE_START_STOCK & 0xFFu),
+            (uint8_t)((CP_HOOK_DRIVE_START_STOCK >> 8) & 0xFFu),
+            (uint8_t)((CP_HOOK_DRIVE_START_STOCK >> 16) & 0xFFu),
+            (uint8_t)((CP_HOOK_DRIVE_START_STOCK >> 24) & 0xFFu),
+        },
+        {
+            (uint8_t)(CP_HOOK_DRIVE_START_PATCH & 0xFFu),
+            (uint8_t)((CP_HOOK_DRIVE_START_PATCH >> 8) & 0xFFu),
+            (uint8_t)((CP_HOOK_DRIVE_START_PATCH >> 16) & 0xFFu),
+            (uint8_t)((CP_HOOK_DRIVE_START_PATCH >> 24) & 0xFFu),
+        },
+    },
+    {
+        "drive_kind",
+        (uint64_t)CP_HOOK_DRIVE_KIND_SITE,
+        {
+            (uint8_t)(CP_HOOK_DRIVE_KIND_STOCK & 0xFFu),
+            (uint8_t)((CP_HOOK_DRIVE_KIND_STOCK >> 8) & 0xFFu),
+            (uint8_t)((CP_HOOK_DRIVE_KIND_STOCK >> 16) & 0xFFu),
+            (uint8_t)((CP_HOOK_DRIVE_KIND_STOCK >> 24) & 0xFFu),
+        },
+        {
+            (uint8_t)(CP_HOOK_DRIVE_KIND_PATCH & 0xFFu),
+            (uint8_t)((CP_HOOK_DRIVE_KIND_PATCH >> 8) & 0xFFu),
+            (uint8_t)((CP_HOOK_DRIVE_KIND_PATCH >> 16) & 0xFFu),
+            (uint8_t)((CP_HOOK_DRIVE_KIND_PATCH >> 24) & 0xFFu),
+        },
+    },
+    {
+        "drive_change", CP_HOOK_DRIVE_CHANGE_SITE,
+        CP_WORD_BYTES(CP_HOOK_DRIVE_CHANGE_STOCK), CP_WORD_BYTES(CP_HOOK_DRIVE_CHANGE_PATCH),
+    },
+    {
+        "timeshift_class", CP_HOOK_TS_CLASS_SITE,
+        CP_WORD_BYTES(CP_HOOK_TS_CLASS_STOCK), CP_WORD_BYTES(CP_HOOK_TS_CLASS_PATCH),
+    },
+    {
+        "shutter_switch", CP_HOOK_SHUTTER_SWITCH_SITE,
+        CP_WORD_BYTES(CP_HOOK_SHUTTER_SWITCH_STOCK), CP_WORD_BYTES(CP_HOOK_SHUTTER_SWITCH_PATCH),
+    },
     {
         "raw_pressure",
         (uint64_t)CP_HOOK_RAW_PRESSURE_SITE,
@@ -511,6 +564,8 @@ static const uint8_t kUipcHandlerHead[8] = { 0x30u, 0x78u, 0x7eu, 0x28u, 0x04u, 
 /* CP telemetry & control addresses */
 #define CP_VA_READY_PROBE       0x0199ECBCull
 #define CP_VA_CTX_CAP_MODE      0x016844A0ull
+#define CP_VA_FRAME_MODE_SOURCE 0x01986634ull
+#define CP_VA_DRIVE_TYPE       0x015BF484ull
 #define CP_VA_CTX_D30           0x01685078ull
 #define CP_VA_RAW_POOL_FULL     0x0198AE7Cull
 #define CP_VA_G_73              0x0199EF13ull
@@ -608,9 +663,7 @@ struct precap_i18n {
     const char *toast_safety_lock_boot;
     const char *toast_safety_lock_arm;
     const char *toast_cp_api_missing;
-    const char *toast_ready_off;
-    const char *toast_ready_healed;
-    const char *toast_heal_fail;
+    const char *toast_boot_residual;
     const char *toast_off_write_err;
     const char *toast_off_stock;
     const char *toast_off_drain;
@@ -643,7 +696,7 @@ static const struct precap_i18n kI18n[2] = {
     [PILOT_UI_LANG_EN] = {
         .module_title = "Pre-Capture",
         .module_desc =
-            "Pre-Capture 5.8.19\n"
+            "Pre-Capture 5.9.0\n"
             "Restores the last On/Off setting when the camera is idle.\n"
             "Assign Pre-Capture in Custom Key/Dial Set. or Fn Menu Settings.\n"
             "Use Camera Set. Memory to register the current state with mode 1, 2 or 3.\n"
@@ -659,10 +712,10 @@ static const struct precap_i18n kI18n[2] = {
             "Records frames captured before full shutter press. Select Continuous Shooting first.\n"
             "Turns on Electronic Shutter. Selecting Mechanical Shutter stops Pre-Capture.",
             "Sets how long or how many frames before shutter release to keep.\n"
-            "Time limits scale with burst speed; frame limits are safer for RAW bursts.",
+            "The camera also caps the number of frames to fit the current buffer.",
             "Chooses which button starts pre-buffering frames before you press the shutter all the way down.",
-            "Sets how many RAW buffer slots stay reserved for live shooting (JPEG is unaffected).\n"
-            "Fewer reserved slots allow longer RAW pre-capture windows, but leave less burst margin.",
+            "Sets the minimum pool units reserved for live shooting.\n"
+            "Each frame may use several pool units. Reserve and range options depend on the format.",
             "Records read-only CP/AP debug telemetry to precap_trace.txt on SD card.\n"
             "Does not modify camera memory; resets to Off on reboot.",
         },
@@ -670,7 +723,7 @@ static const struct precap_i18n kI18n[2] = {
             "Select Continuous Shooting before enabling",
             "Changes apply live when Pre-Capture is On",
             "Hold trigger to buffer, full-press shutter to save",
-            "RAW only; changes apply live when Pre-Capture is On",
+            "Changing the reserve may shorten the pre-capture range",
             "Read-only trace to SD card; turn Off after testing",
         },
         .enable_choice_descs = {
@@ -728,14 +781,11 @@ static const struct precap_i18n kI18n[2] = {
             "Max (2 Slots)",
         },
         .headroom_choice_descs = {
-            "Reserves 8 RAW slots for maximum shooting margin.\n"
-            "Limits compressed RAW pre-capture to about 3-4 frames.",
-            "Reserves 6 RAW slots (recommended default).\n"
-            "Best stability for compressed RAW with about 5 pre-capture frames.",
-            "Reserves 4 RAW slots for a longer RAW window.\n"
-            "Allows about 6-7 compressed RAW frames; wait for card write between bursts.",
-            "Requests 2 reserved RAW slots. The buffer keeps one extra slot for a frame in flight.\n"
-            "Near capacity, older pre-capture frames are released to keep shooting.",
+            "Reserves at least 8 pool units for live shooting.",
+            "Reserves at least 6 pool units for live shooting (default).",
+            "Reserves at least 4 pool units for live shooting.",
+            "Requests 2 pool units. Extra space is reserved for frames in flight.\n"
+            "Unavailable when one frame needs more than 2 pool units.",
         },
         .collect_choice_descs = {
             "Start read-only debug telemetry.\n"
@@ -749,9 +799,7 @@ static const struct precap_i18n kI18n[2] = {
         .toast_safety_lock_boot    = "PreCap locked",
         .toast_safety_lock_arm     = "PreCap locked",
         .toast_cp_api_missing      = "PreCap: CP patch API missing",
-        .toast_ready_off           = "",
-        .toast_ready_healed        = "PreCap: READY (healed G_F0)",
-        .toast_heal_fail           = "PreCap: G_F0 heal FAIL!",
+        .toast_boot_residual       = "PreCap locked: residual CP settings",
         .toast_off_write_err       = "Stop failed",
         .toast_off_stock           = "PreCap OFF",
         .toast_off_drain           = "Stopping PreCap",
@@ -783,7 +831,7 @@ static const struct precap_i18n kI18n[2] = {
     [PILOT_UI_LANG_ZH] = {
         .module_title = "预拍摄",
         .module_desc =
-            "预拍摄 v5.8.19\n"
+            "预拍摄 v5.9.0\n"
             "普通档开机后在相机空闲时恢复上次开关。\n"
             "在相机的自定义键或 Fn 菜单设置中分配预拍摄。\n"
             "用「拍摄设置存储」将当前预拍开关登记到机身 1–3 档。\n"
@@ -799,11 +847,10 @@ static const struct precap_i18n kI18n[2] = {
             "在完全按下快门前持续预缓存画面，全按时一并保存。\n"
             "请先选择连拍。开启时自动切到电子快门，手动切到机械快门会关闭预拍摄。",
             "设置保存快门前的预拍时长或预拍张数。\n"
-            "按时长限制的实际张数随连拍速度变化；\n"
-            "按张数限制更适合 RAW 连拍且缓存更稳妥。",
+            "按时长预拍时，实际保留张数还受当前缓存容量限制。",
             "选择按下哪个按键时开始预缓存快门前的画面，之后完全按下快门即可保存。",
-            "设置拍 RAW 时为实时连拍预留的缓存张数（纯 JPEG 不受此限制）。\n"
-            "预留越少，RAW 预拍窗口越长，但连续猛拍时的缓存余量越紧。",
+            "设置为实时连拍预留的最少缓存槽位。\n"
+            "一张照片可占多个槽位。可选的预留量与预拍范围随画质变化。",
             "以只读方式持续采集 CP/AP 调试状态并保存到存储卡 precap_trace.txt。\n"
             "不修改相机内存；每次开机自动重置为关。",
         },
@@ -811,7 +858,7 @@ static const struct precap_i18n kI18n[2] = {
             "请先将拍摄模式设为连拍",
             "预拍摄开启时，更改此项会立即生效",
             "按住触发键开始预缓存，全按快门保存画面",
-            "仅影响 RAW；预拍摄开启时更改立即生效",
+            "更改预留量可能缩短预拍范围",
             "只读记录调试日志，测试完成后建议关闭",
         },
         .enable_choice_descs = {
@@ -863,20 +910,17 @@ static const struct precap_i18n kI18n[2] = {
             "适合两种对焦方式交替使用的场景。",
         },
         .headroom_choices = {
-            "保守 (8 张)",
-            "安全 (6 张/推荐)",
-            "均衡 (4 张)",
-            "激进 (2 张)",
+            "保守 (8 槽)",
+            "安全 (6 槽/推荐)",
+            "均衡 (4 槽)",
+            "激进 (2 槽)",
         },
         .headroom_choice_descs = {
-            "预留 8 张 RAW 缓存余量，稳定性最高。\n"
-            "压缩 RAW 预拍上限约 3-4 张，适合极稳妥场景。",
-            "预留 6 张 RAW 缓存余量（默认推荐）。\n"
-            "兼顾防爆池与压缩 RAW 约 5 张预拍窗口，日常最稳妥。",
-            "预留 4 张 RAW 缓存余量，适度放宽预拍窗口。\n"
-            "压缩 RAW 可留约 6-7 张，连拍后请等待写卡完成。",
-            "目标预留 2 张 RAW，另为在途帧保留 1 张余量。\n"
-            "接近满池时优先释放较早的预拍帧，给下一次拍摄留空间。",
+            "为实时连拍至少预留 8 个缓存槽位。",
+            "为实时连拍至少预留 6 个缓存槽位（默认）。",
+            "为实时连拍至少预留 4 个缓存槽位。",
+            "目标预留 2 个槽位，另外为在途帧留空间。\n"
+            "单张照片需超过 2 个槽位时禁用。",
         },
         .collect_choice_descs = {
             "开启只读调试采集。\n"
@@ -968,7 +1012,6 @@ static uintptr_t g_appfw_base = 0;
 static uint32_t g_ap_matched = 0;
 static uint32_t g_cp_matched = 0;
 static uint32_t g_hook_mask = 0;
-static uint32_t g_log_lines = 0;
 static uint32_t g_err_count = 0;
 static uint8_t g_last_gf[4] = { 0, 0, 0, 0 };
 static int g_precap_gate_lost;          /* guarded by g_state_lock */
@@ -1236,6 +1279,41 @@ static void on_ui_lang_change(int lang, void *user)
     apply_ui_language(lang);
 }
 
+/* Archive before truncating. If a file cannot be read or copied, keep the
+ * original and leave the other sinks available. Use the binary API when
+ * present so traces produced by older versions are copied byte for byte. */
+static int open_log_file(const PilotApi *api, const char *name, const char *previous,
+                         const char *header)
+{
+    const PilotFileApi *file = api ? api->file : NULL;
+    if (!file || file->struct_size < offsetof(PilotFileApi, read_bytes) ||
+        !file->write || !file->append || (previous && !file->read))
+        return 0;
+    if (previous) {
+        const size_t cap = LOG_ARCHIVE_CAP + 2u;
+        char *copy = calloc(cap, 1u);
+        if (!copy)
+            return 0;
+        const int binary = file->struct_size >= sizeof(*file) && file->read_bytes && file->write_bytes;
+        size_t len = 0;
+        PilotStatus rc;
+        if (binary) {
+            rc = file->read_bytes(file, name, copy, cap, &len);
+        } else {
+            rc = file->read(file, name, copy, cap);
+            len = strnlen(copy, cap);
+        }
+        int archived = rc == PILOT_STATUS_NOT_FOUND;
+        if (rc == PILOT_STATUS_OK && len <= LOG_ARCHIVE_CAP)
+            archived = len == 0u || (binary ? file->write_bytes(file, previous, copy, len)
+                                             : file->write(file, previous, copy)) == PILOT_STATUS_OK;
+        free(copy);
+        if (!archived)
+            return 0;
+    }
+    return file->write(file, name, header) == PILOT_STATUS_OK;
+}
+
 /* One banner per boot, so a trace sent without context still says which build
  * wrote it, whether the safety gates passed, and what the operator's settings
  * were. Written after the self-test, before anything else can append. */
@@ -1309,42 +1387,74 @@ static void trace_boot_banner(const PilotApi *api)
     trace_emit(api, line);
 }
 
+static pthread_mutex_t g_event_log_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint32_t g_log_lines;
+static unsigned g_log_file_lines;
+static int g_log_file_available;
+
+/* Caller holds g_event_log_lock. */
+static int open_event_log(const PilotApi *api, const char *label)
+{
+    char header[160];
+    snprintf(header, sizeof(header), "=== A6700 Pre-Capture Stage-4 Log (%s; %s) ===\n",
+             STAGE4_VERSION, label);
+    g_log_file_lines = 0;
+    return open_log_file(api, LOG_FILE_NAME, LOG_PREVIOUS_NAME, header);
+}
+
+static void start_event_log(const PilotApi *api)
+{
+    pthread_mutex_lock(&g_event_log_lock);
+    g_log_lines = 0;
+    g_log_file_available = open_event_log(api, "startup");
+    const int opened = g_log_file_available;
+    pthread_mutex_unlock(&g_event_log_lock);
+    if (!opened && api->log && api->log->print)
+        (void)api->log->print("PRECAP_EVENT_LOG_UNAVAILABLE: prior log preserved when archive cannot be written");
+}
+
 static void log_event(const char *level, const char *tag, const char *detail)
 {
     const PilotApi *api;
-    uint32_t line_no;
     char utc[40];
     char line[384];
     char with_nl[400];
 
     pthread_mutex_lock(&g_state_lock);
     api = g_api;
-    if (!api || g_log_lines >= MAX_LOG_LINES) {
-        pthread_mutex_unlock(&g_state_lock);
-        return;
-    }
-    line_no = ++g_log_lines;
     pthread_mutex_unlock(&g_state_lock);
+    if (!api)
+        return;
 
     utc[0] = '\0';
     if (api->time_utc)
         (void)api->time_utc(utc, sizeof(utc));
 
+    pthread_mutex_lock(&g_event_log_lock);
     snprintf(line, sizeof(line), "[%s][%s][#%u] %s: %s",
              utc[0] ? utc : "no-utc",
              level ? level : "INFO",
-             (unsigned)line_no,
+             (unsigned)++g_log_lines,
              tag ? tag : "EVENT",
              detail ? detail : "");
 
+    const int was_available = g_log_file_available;
+    if (g_log_file_available && g_log_file_lines == MAX_LOG_LINES)
+        g_log_file_available = open_event_log(api, "continued");
+    if (g_log_file_available) {
+        snprintf(with_nl, sizeof(with_nl), "%s\n", line);
+        if (api->file->append(api->file, LOG_FILE_NAME, with_nl) == PILOT_STATUS_OK)
+            ++g_log_file_lines;
+        else
+            g_log_file_available = 0;
+    }
+    const int failed = was_available && !g_log_file_available;
+    pthread_mutex_unlock(&g_event_log_lock);
+
     if (api->mlog && api->mlog->print)
         (void)api->mlog->print(api->mlog, line);
-
-    if (api->file && api->file->append) {
-        int n = snprintf(with_nl, sizeof(with_nl), "%s\n", line);
-        if (n > 0)
-            (void)api->file->append(api->file, LOG_FILE_NAME, with_nl);
-    }
+    if (failed && api->log && api->log->print)
+        (void)api->log->print("PRECAP_EVENT_LOG_UNAVAILABLE: event file stopped after an I/O failure");
 
     /* Mirror the records that matter into the trace, so one file is enough to
      * explain a session: failures must never live only in the other log. */
@@ -1390,6 +1500,26 @@ static uint32_t g_trace_dup_hash;   /* hash of the last payload written */
 static size_t g_trace_dup_len;
 static uint32_t g_trace_dup_count;
 static int g_trace_capped;          /* byte budget reached; stops appending */
+static int g_trace_file_available;
+static int g_trace_had_collect;
+
+static int start_trace_file(const PilotApi *api, const char *header, int collect)
+{
+    pthread_mutex_lock(&g_trace_lock);
+    const char *prev = !collect || g_trace_had_collect || !g_trace_file_available
+        ? TRACE_PREVIOUS_NAME : NULL;
+    const int opened = open_log_file(api, TRACE_FILE_NAME, prev, header);
+    g_trace_file_available = opened;
+    if (opened) {
+        g_trace_had_collect = collect;
+        g_trace_bytes = (uint32_t)strlen(header);
+        g_trace_seq = 0;
+        g_trace_dup_count = 0;
+        g_trace_capped = 0;
+    }
+    pthread_mutex_unlock(&g_trace_lock);
+    return opened;
+}
 
 static uint32_t trace_hash(const char *s, size_t len)
 {
@@ -1404,7 +1534,7 @@ static uint32_t trace_hash(const char *s, size_t len)
 static void trace_append_locked(const PilotApi *api, const char *line, size_t len)
 {
     char with_nl[642];
-    if (g_trace_capped)
+    if (!g_trace_file_available || g_trace_capped)
         return;
     if (len > sizeof(with_nl) - 2u)
         len = sizeof(with_nl) - 2u;
@@ -1811,6 +1941,11 @@ static int gate_bypass_restore(const PilotApi *api, char *out, size_t cap)
 #define CP_VA_POST_SKIP     0x0046B300ull  /* bgt that skips the 0x1000 post */
 #define CP_VA_TAIL          ((uint64_t)CP_HOOKS_STATE_BASE + 0x140ull)
 #define CP_VA_RAW_U_BASE    (CP_VA_TAIL + 4ull) /* 0x01ABD944: AP-reconciled RAW baseline */
+#define CP_VA_SWITCH_S1    (CP_VA_TAIL + 8ull)
+#define CP_VA_DRIVE_EPOCH  (CP_VA_TAIL + 12ull)
+#define CP_VA_DRIVE_ACK    (CP_VA_TAIL + 16ull)
+#define CP_VA_ARMED_DRIVE    ((uint64_t)CP_HOOKS_STATE_BASE + 0x1C0ull)
+#define CP_VA_HI_DROP_STATS  (CP_VA_ARMED_DRIVE + 4ull)
 
 static void ap_read_wbuf(const PilotApi *api, uintptr_t base,
                          uint32_t *total_out, int *known_out)
@@ -1834,6 +1969,33 @@ static void ap_read_wbuf(const PilotApi *api, uintptr_t base,
     }
     if (total_out) *total_out = total;
     if (known_out) *known_out = known;
+}
+
+/* Return the drive latch (Hi+=1, Hi=2), zero for other drives,
+ * or -1 when the native drive cannot be read. */
+static int precap_selected_drive(const PilotApi *api)
+{
+    uint8_t drive[8];
+    if (!api || !api->cp_mem || !api->cp_mem->read ||
+        api->cp_mem->read(CP_VA_DRIVE_TYPE, drive, sizeof(drive)) != PILOT_STATUS_OK)
+        return -1;
+    if (rd_u32_le(drive, 0u) != 1u)
+        return 0;
+    const uint32_t speed = rd_u32_le(drive, 4u);
+    if (speed == 3u)
+        return 1;
+    return speed == 0u ? 2 : 0;
+}
+
+#include "pilot_precapture_capacity.inc"
+
+static int precap_read_armed_drive(const PilotApi *api)
+{
+    uint8_t word[4];
+    if (api->cp_mem->read(CP_VA_ARMED_DRIVE, word, sizeof(word)) != PILOT_STATUS_OK)
+        return -1;
+    const uint32_t mode = rd_u32_le(word, 0u);
+    return mode <= 3u ? (int)mode : -1;
 }
 
 /* Returns 1 when all readable AP shooting/registration/SD-write indicators are idle. */
@@ -1897,6 +2059,8 @@ static int __attribute__((unused)) patch_checked(const PilotApi *api, uint64_t a
     return 1;
 }
 
+static uint16_t g_first_trace_counter;   /* serialized by g_cp_lock */
+
 static int fix_sites_install(const PilotApi *api, uint32_t init_lamp_cnt,
                              uint32_t init_raw_u_base, char *out, size_t cap)
 {
@@ -1904,6 +2068,9 @@ static int fix_sites_install(const PilotApi *api, uint32_t init_lamp_cnt,
     memset(tail, 0, sizeof(tail));
     wr_u32_le(tail, 0u, init_lamp_cnt);
     wr_u32_le(tail, 4u, init_raw_u_base);
+    if (++g_first_trace_counter == 0u)
+        ++g_first_trace_counter;
+    wr_u32_le(tail, 0x18u, (uint32_t)g_first_trace_counter << 16);
     if (!api || !api->cp_mem || !api->cp_mem->write) {
         snprintf(out, cap, "cp mem api missing");
         return 0;
@@ -1990,7 +2157,7 @@ static int restore_partial_hook_deploy(const PilotApi *api, uint32_t original_ma
 }
 
 /* --- Stage A..C: Ensure Stage 4 CP RAM hooks are cleanly deployed & armed --- */
-static int ensure_cp_hooks_armed(const PilotApi *api, const struct stage4_config *cfg_in,
+static int ensure_cp_hooks_armed(const PilotApi *api, uint32_t headroom,
                                  uint32_t *newly_armed_mask_out, char *err_out, size_t err_cap)
 {
     *newly_armed_mask_out = 0u;
@@ -2045,8 +2212,12 @@ static int ensure_cp_hooks_armed(const PilotApi *api, const struct stage4_config
         uint8_t hdr16[16];
         wr_u32_le(hdr16, 0x00u, CP_HOOKS_STATE_MAGIC);
         wr_u32_le(hdr16, 0x04u, CP_HOOK_ALL_MASK);
-        wr_u32_le(hdr16, 0x08u, kHeadroomSlots[cfg_in->headroom_idx]);
+        wr_u32_le(hdr16, 0x08u, headroom);
         wr_u32_le(hdr16, 0x0Cu, 2u);
+        if (memcmp(hdr16, state_buf, sizeof(hdr16)) == 0) {
+            log_event("INFO", "CP_HOOKS_REUSED", "hooks and matching state header retained");
+            return 1;
+        }
         if (api->cp_mem->write((uint64_t)CP_HOOKS_STATE_BASE, hdr16, sizeof(hdr16)) != PILOT_STATUS_OK) {
             snprintf(err_out, err_cap, "failed to refresh CP state header on re-arm");
             return 0;
@@ -2067,7 +2238,6 @@ static int ensure_cp_hooks_armed(const PilotApi *api, const struct stage4_config
         return 0;
     }
 
-    uint32_t headroom = kHeadroomSlots[cfg_in->headroom_idx];
     if (cur_mask == 0u && state_kind == CP_STATE_EMPTY) {
         /* Fresh init: zero all 320 B (header + 32-slot VDF token ring) and set header */
         memset(state_buf, 0, sizeof(state_buf));
@@ -2150,7 +2320,7 @@ static int ensure_cp_hooks_armed(const PilotApi *api, const struct stage4_config
         }
     }
 
-    /* Stage C: Arm all 4 x 4B branch hooks in strict safe order (raw_pressure->lamp_filter->vdf_token->prequeue) */
+    /* Stage C: Arm all 4-byte branch hooks in strict safe order (raw_pressure->lamp_filter->vdf_token->prequeue) */
     uint32_t newly_armed = 0u;
     for (size_t i = 0; i < CP_HOOK_SITE_COUNT; ++i) {
         if ((cur_mask & (1u << i)) != 0u)
@@ -2168,7 +2338,7 @@ static int ensure_cp_hooks_armed(const PilotApi *api, const struct stage4_config
         newly_armed |= (1u << i);
     }
 
-    /* Final verification: all 4 hooks must be armed (mask == 0xf) */
+    /* Final verification: all hooks must be armed (mask == CP_HOOK_ALL_MASK) */
     uint32_t after_mask = 0u;
     if (inspect_hook_sites(api, &after_mask) != 0 || after_mask != CP_HOOK_ALL_MASK) {
         snprintf(err_out, err_cap, "post-arm hook mask mismatch (0x%x)", (unsigned)after_mask);
@@ -2184,8 +2354,9 @@ static int ensure_cp_hooks_armed(const PilotApi *api, const struct stage4_config
 
     if (newly_armed != 0u) {
         char msg[128];
-        snprintf(msg, sizeof(msg), "armed mask=0x%x (newly=0x%x headroom=%u)",
-                 (unsigned)after_mask, (unsigned)newly_armed, (unsigned)headroom);
+        snprintf(msg, sizeof(msg), "armed mask=0x%x newly=0x%x reserve_units=%u max_frames=%u",
+                 (unsigned)after_mask, (unsigned)newly_armed,
+                 (unsigned)(headroom & 0xffffu), (unsigned)(headroom >> 16u));
         log_event("INFO", "CP_HOOKS_ARMED", msg);
     }
     return 1;
@@ -2194,8 +2365,16 @@ static int ensure_cp_hooks_armed(const PilotApi *api, const struct stage4_config
 /* --- Guarded Stage 4 Arm / Disarm Controller --- */
 static int native_photo_dial(const PilotApi *api, uintptr_t base);
 static int memory_recall_ap_is_idle(const PilotApi *api, uintptr_t base, int slot);
-static int memory_startup_icon_ready(int dial);
+static int memory_shutter_idle(const PilotApi *api, uintptr_t base);
 static int memory_recall_is_idle(const PilotApi *api, uintptr_t base, int slot);
+
+static int precap_live_update_is_idle(const PilotApi *api, uintptr_t base)
+{
+    uint8_t cp_switch[4];
+    return memory_shutter_idle(api, base) &&
+           api->cp_mem->read(CP_VA_SWITCH_S1, cp_switch, sizeof(cp_switch)) == PILOT_STATUS_OK &&
+           rd_u32_le(cp_switch, 0u) == 0u;
+}
 
 static int apply_cp_precap_state_impl(int want_arm, int restore_mechanical,
                                       const struct stage4_config *cfg_in,
@@ -2246,6 +2425,15 @@ static int apply_cp_precap_state_impl(int want_arm, int restore_mechanical,
         pthread_mutex_lock(&g_state_lock);
         sbase = g_appfw_base;
         pthread_mutex_unlock(&g_state_lock);
+
+        /* Do not clear the trigger bit between a press and its release: the
+         * stock release message is keyed to that bit. Keep the gate open and
+         * retry from the idle poll once the shutter transaction is over. */
+        if (sbase && !memory_shutter_idle(api, sbase)) {
+            log_event("INFO", "PRECAP_DISARM_DEFERRED",
+                      "half-press active; capture gate kept for the stock release");
+            return 0;
+        }
 
         (void)api->cp_mem->read(CP_VA_G_F0, before, sizeof(before));
         PilotStatus w_rc = api->cp_mem->write(CP_VA_G_F0, kZero4, sizeof(kZero4));
@@ -2429,6 +2617,14 @@ static int apply_cp_precap_state_impl(int want_arm, int restore_mechanical,
         return 1;
     }
 
+    const int selected_drive = precap_selected_drive(api);
+    if (selected_drive <= 0) {
+        snprintf(toast_out, toast_cap, "PreCap: select Hi+ or Hi");
+        if (recall_dial < 0)
+            log_event("INFO", "PRECAP_DRIVE_REFUSED", "Hi+ or Hi drive required");
+        return 0;
+    }
+
     uintptr_t arm_base;
     pthread_mutex_lock(&g_state_lock);
     arm_base = g_appfw_base;
@@ -2451,6 +2647,15 @@ static int apply_cp_precap_state_impl(int want_arm, int restore_mechanical,
         snprintf(toast_out, toast_cap, t->toast_cp_read_err_fmt, (int)r_ctrl, (int)r_pool);
         return 0;
     }
+    const struct precap_capacity capacity = precap_capacity_profile(
+        api, arm_base, rd_u32_le(pool, 0x24u), selected_drive);
+    struct stage4_config effective = *cfg_in;
+    const uint32_t capacity_word = precap_capacity_normalize(capacity, &effective);
+    if (!capacity_word) {
+        snprintf(toast_out, toast_cap, "PreCap: RAW buffer unavailable");
+        return 0;
+    }
+    cfg_in = &effective;
     uint32_t ctrl_st  = rd_u32_le(ctrl, 0x1Cu);
     uint32_t ctrl_q   = rd_u32_le(ctrl, 0x0Cu);
     uint32_t pool_ref = rd_u32_le(pool, 0x2Cu);
@@ -2547,11 +2752,16 @@ static int apply_cp_precap_state_impl(int want_arm, int restore_mechanical,
         }
     }
 
+    if (was_armed && !g_precap_cp_restart_pending && !precap_live_update_is_idle(api, arm_base)) {
+        snprintf(toast_out, toast_cap, "PreCap: release shutter to change settings");
+        return 0;
+    }
+
     /* Stages A-C: Ensure Stage 4 CP hooks are armed BEFORE touching G+0xF0..0xF3! */
     uint32_t newly_armed = 0u;
     char hook_err[128];
     hook_err[0] = '\0';
-    if (!ensure_cp_hooks_armed(api, cfg_in, &newly_armed, hook_err, sizeof(hook_err))) {
+    if (!ensure_cp_hooks_armed(api, capacity_word, &newly_armed, hook_err, sizeof(hook_err))) {
         log_event("ERROR", "CP_HOOK_DEPLOY_FAIL", hook_err);
         pthread_mutex_lock(&g_state_lock);
         g_precap_armed = 0;
@@ -2561,6 +2771,10 @@ static int apply_cp_precap_state_impl(int want_arm, int restore_mechanical,
         snprintf(toast_out, toast_cap, t->toast_hook_fail_fmt, hook_err);
         return 0;
     }
+    /* Refreshing the resident header can succeed before a shutter press blocks
+     * the gate write. Reconcile the installed budget on the next idle pass. */
+    if (was_armed && g_precap_capacity_word != capacity_word)
+        g_precap_capacity_word = 0;
     if (!configure_backup_guard(api, 1)) {
         if (newly_armed && rollback_hook_sites(api, newly_armed)) {
             pthread_mutex_lock(&g_state_lock);
@@ -2590,33 +2804,70 @@ static int apply_cp_precap_state_impl(int want_arm, int restore_mechanical,
          * Leave the installed hooks idle and retry after the shot drains. */
         return 0;
     }
+    if (was_armed && !g_precap_cp_restart_pending && !precap_live_update_is_idle(api, arm_base)) {
+        log_event("INFO", "PRECAP_UPDATE_DEFERRED", "shutter active; existing trigger retained");
+        snprintf(toast_out, toast_cap, "PreCap: release shutter to change settings");
+        return 0;
+    }
+    if (precap_selected_drive(api) != selected_drive) {
+        snprintf(toast_out, toast_cap, "PreCap: drive changed during enable");
+        log_event("INFO", "PRECAP_DRIVE_ARM_DEFERRED", "native drive changed before gate write");
+        return 0;
+    }
     if (api->cp_mem->read(CP_VA_G_F0, before, sizeof(before)) != PILOT_STATUS_OK ||
         (!was_armed && (before[0] & 0x10u)) ||
         (expected_gate && memcmp(before, expected_gate, sizeof(before)) != 0)) {
         snprintf(toast_out, toast_cap, "PreCap: gate unavailable");
         return 0;
     }
+    if (!(before[0] & 0x10u)) {
+        uint8_t mode_word[4] = { (uint8_t)selected_drive, 0, 0, 0 };
+        if (api->cp_mem->write(CP_VA_ARMED_DRIVE, mode_word, sizeof(mode_word)) != PILOT_STATUS_OK ||
+            (recall_dial >= 0 && !memory_recall_ap_is_idle(api, arm_base, recall_dial)))
+            return 0;
+    }
+    if (precap_read_armed_drive(api) != selected_drive || precap_selected_drive(api) != selected_drive)
+        return 0;
     if (recall_dial >= 0) {
         uint8_t prohibited[4];
         if (shutter_read_enum(api, arm_base, g_shutter_set_off) != SHUTTER_ELECTRONIC ||
             shutter_read_enum(api, arm_base, g_shutter_act_off) != SHUTTER_ELECTRONIC ||
             api->memory_read(arm_base + AP_BSS_PROHIBITED, prohibited, sizeof(prohibited)) != PILOT_STATUS_OK ||
             rd_u32_le(prohibited, 0u) != 0u ||
-            (!was_armed && !memory_startup_icon_ready(recall_dial)) ||
             !memory_recall_ap_is_idle(api, arm_base, recall_dial))
             return 0;
     }
 
     uint8_t target[4];
     compute_target_gf(1, cfg_in, target);
+    const int first_recall = recall_dial >= 0 && !was_armed;
+    const int preserve_trigger = first_recall || (before[0] & 0x10u);
     PilotStatus w_rc = api->cp_mem->write(CP_VA_G_F0, target, sizeof(target));
     uint8_t verify[4] = { 0xFFu, 0xFFu, 0xFFu, 0xFFu };
-    PilotStatus v_rc = (w_rc == PILOT_STATUS_OK)
+    PilotStatus v_rc = (w_rc == PILOT_STATUS_OK || preserve_trigger)
                        ? api->cp_mem->read(CP_VA_G_F0, verify, sizeof(verify))
                        : PILOT_STATUS_IO;
 
-    if (w_rc != PILOT_STATUS_OK || v_rc != PILOT_STATUS_OK ||
-        memcmp(verify, target, sizeof(target)) != 0) {
+    const int gate_verified = v_rc == PILOT_STATUS_OK &&
+        memcmp(verify, target, sizeof(target)) == 0;
+    /* A native press can consume the new trigger before UIPC returns. Even
+     * if its reply was lost, clearing the trigger here can drop the release. */
+    if (preserve_trigger && !gate_verified) {
+        if (v_rc == PILOT_STATUS_OK && memcmp(verify, before, sizeof(verify)) == 0) {
+            log_event("WARN", first_recall ? "PRECAP_RECALL_UNCHANGED" : "PRECAP_UPDATE_DEFERRED",
+                      "write had no effect; retry when idle");
+            return 0;
+        }
+        pthread_mutex_lock(&g_state_lock);
+        g_safety_locked = 1;
+        ++g_err_count;
+        pthread_mutex_unlock(&g_state_lock);
+        log_event("ERROR", first_recall ? "PRECAP_RECALL_UNVERIFIED" : "PRECAP_UPDATE_UNVERIFIED",
+                  "trigger and hooks preserved for the native release; further writes locked");
+        ui_toast("PreCap: restart camera", 3500u);
+        return 0;
+    }
+    if (!gate_verified) {
         static const uint8_t kZero4[4] = { 0, 0, 0, 0 };
         (void)api->cp_mem->write(CP_VA_G_F0, kZero4, sizeof(kZero4));
         const int gate_off = api->cp_mem->read(CP_VA_G_F0, verify, sizeof(verify)) == PILOT_STATUS_OK &&
@@ -2625,11 +2876,11 @@ static int apply_cp_precap_state_impl(int want_arm, int restore_mechanical,
          * hooks and backup guards in place until the gate is proven off. */
         const int rolled_back = gate_off && rollback_hook_sites(api, newly_armed);
         pthread_mutex_lock(&g_state_lock);
-        if (rolled_back) {
+        if (!rolled_back) {
+            g_safety_locked = 1;
+        } else {
             g_hook_mask &= ~newly_armed;
             g_hooks_installed = g_hook_mask != 0u;
-        } else {
-            g_safety_locked = 1;
         }
         g_precap_armed = 0;
         memset(g_last_gf, 0, sizeof(g_last_gf));
@@ -2644,12 +2895,19 @@ static int apply_cp_precap_state_impl(int want_arm, int restore_mechanical,
         return 0;
     }
 
+    if ((first_recall && !memory_recall_ap_is_idle(api, arm_base, recall_dial)) ||
+        (preserve_trigger && w_rc != PILOT_STATUS_OK))
+        log_event("INFO", first_recall ? "PRECAP_RECALL_COMMITTED" : "PRECAP_UPDATE_COMMITTED",
+                  "verified enable retained for the native shutter transaction");
+
     pthread_mutex_lock(&g_state_lock);
     g_precap_armed = 1;
     g_precap_gate_lost = 0;
     g_menu_options[0].value = 1;
+    precap_commit_capacity_locked(api, cfg_in);
     memcpy(g_last_gf, verify, sizeof(g_last_gf));
     pthread_mutex_unlock(&g_state_lock);
+    g_precap_capacity_word = capacity_word;
     if (!was_armed)
         g_precap_gate_recovered = 0;
     g_precap_cp_restart_pending = 0;
@@ -2657,11 +2915,16 @@ static int apply_cp_precap_state_impl(int want_arm, int restore_mechanical,
     {
         char msg[220];
         snprintf(msg, sizeof(msg),
-                 "hooks=0xf headroom=%u G_F0..3 %02x%02x%02x%02x -> %02x%02x%02x%02x (readback OK)",
-                 (unsigned)kHeadroomSlots[cfg_in->headroom_idx],
+                 "hooks=0x%x headroom=%u G_F0..3 %02x%02x%02x%02x -> %02x%02x%02x%02x (readback OK) armed_drive=%s",
+                 CP_HOOK_ALL_MASK, (unsigned)kHeadroomSlots[cfg_in->headroom_idx],
                  before[0], before[1], before[2], before[3],
-                 verify[0], verify[1], verify[2], verify[3]);
+                 verify[0], verify[1], verify[2], verify[3], selected_drive == 2 ? "Hi" : "Hi+");
         log_event("INFO", "PRECAP_ARMED", msg);
+        snprintf(msg, sizeof(msg), "pool=%u frame_units=%u fps_milli=%u reserve_units=%u max_frames=%u range=%s",
+                 (unsigned)capacity.pool_units, (unsigned)capacity.units_per_frame, (unsigned)capacity.fps_milli,
+                 (unsigned)(capacity_word & 0xffffu), (unsigned)(capacity_word >> 16u),
+                 kRangeLogNames[range_idx_from_cfg(cfg_in)]);
+        log_event("INFO", "PRECAP_BUFFER_BUDGET", msg);
     }
 
     ap_view_debug_reset();
@@ -2883,69 +3146,15 @@ static int unhook_cp_ram_to_stock_impl(char *toast_out, size_t toast_cap)
         return 0;
     }
 
-    /* 2. Clear the module's state (including state tail) and restore the stock code slot. */
+    /* 2. Clear state after verifying the capture pipeline is idle. */
     if (state_kind == CP_STATE_STAGE4) {
         const uint8_t zero_state[CP_STATE_TOTAL_BYTES] = { 0 };
-        const uint8_t zero_tail[128] = { 0 };
+        const uint8_t zero_tail[192] = { 0 };
         (void)api->cp_mem->write((uint64_t)CP_HOOKS_STATE_BASE, zero_state, sizeof(zero_state));
         (void)api->cp_mem->write(CP_VA_TAIL, zero_tail, sizeof(zero_tail));
     }
     g_reconcile_idle_ticks = 0u;
     g_reconcile_last_u = 0u;
-
-    uint8_t cave_cur[CP_HOOKS_CODE_SIZE];
-    if (g_ping_used) {
-        /* A timeout cannot prove the last ping drained; restoring stock here could
-         * let a late write land on stock code. CP RAM reloads from flash on boot,
-         * so the slot is left as-is and the cold boot restores it for free. */
-        log_event("INFO", "CP_CAVE_DEFERRED",
-                  "ping was used; code cave left for cold boot instead of a hot restore");
-    } else if (api->cp_mem->read((uint64_t)CP_HOOKS_CODE_BASE, cave_cur, sizeof(cave_cur)) == PILOT_STATUS_OK &&
-        cave_is_blob(cave_cur)) {
-        static const size_t kChunkMax = 256u;
-        int restore_ok = 1;
-        for (size_t off = 0; off < CP_HOOKS_CODE_SIZE; off += kChunkMax) {
-            size_t len = CP_HOOKS_CODE_SIZE - off;
-            if (len > kChunkMax)
-                len = kChunkMax;
-            if (api->cp_mem->patch((uint64_t)CP_HOOKS_CODE_BASE + (uint64_t)off,
-                                   CP_HOOKS_A6700_BLOB + off,
-                                   CP_HOOKS_STOCK_CAVE + off,
-                                   len) != PILOT_STATUS_OK) {
-                restore_ok = 0;
-                break;
-            }
-        }
-        /* A chunked restore can fail half way; claim stock only after reading the
-         * whole slot back and comparing it with the stock image. */
-        if (restore_ok) {
-            uint8_t back[CP_HOOKS_CODE_SIZE];
-            if (api->cp_mem->read((uint64_t)CP_HOOKS_CODE_BASE, back, sizeof(back)) != PILOT_STATUS_OK ||
-                memcmp(back, CP_HOOKS_STOCK_CAVE, sizeof(back)) != 0) {
-                restore_ok = 0;
-            }
-        }
-        if (!restore_ok) {
-            log_event("ERROR", "CP_CAVE_RESTORE_FAIL",
-                      "code slot is not fully stock; cold boot will reload it");
-            snprintf(toast_out, toast_cap, "Unhook: code cave NOT fully stock (reboot)");
-            return 0;
-        }
-    }
-
-    /* Common exit check: whatever path ran above, never claim stock unless the
-     * whole slot really reads back as the stock image (a mixed slot after a
-     * failed restore must not be reported as 100% stock). */
-    if (!g_ping_used) {
-        uint8_t back_final[CP_HOOKS_CODE_SIZE];
-        if (api->cp_mem->read((uint64_t)CP_HOOKS_CODE_BASE, back_final, sizeof(back_final)) != PILOT_STATUS_OK ||
-            memcmp(back_final, CP_HOOKS_STOCK_CAVE, sizeof(back_final)) != 0) {
-            log_event("ERROR", "CP_CAVE_RESTORE_FAIL",
-                      "code slot is not fully stock; cold boot will reload it");
-            snprintf(toast_out, toast_cap, "Unhook: code cave NOT fully stock (reboot)");
-            return 0;
-        }
-    }
 
     uint32_t post_mask = 0xFFu;
     if (inspect_hook_sites(api, &post_mask) != 0 || post_mask != 0u) {
@@ -2959,10 +3168,11 @@ static int unhook_cp_ram_to_stock_impl(char *toast_out, size_t toast_cap)
     pthread_mutex_unlock(&g_state_lock);
 
 
-    log_event("INFO", "CP_UNHOOK_OK", g_ping_used
-                  ? "all 4 hooks restored to stock; code cave left for cold boot"
-                  : "all 4 hooks restored to stock, code & state caves zeroed");
-    snprintf(toast_out, toast_cap, "CP RAM Unhooked -> 100%% Stock");
+    /* Another CP core may already be inside the detached 0x4008 hook.
+     * Keep the code until CP reloads its own RAM at cold startup. */
+    log_event("INFO", "CP_UNHOOK_OK",
+              "capture hooks restored; detached code retained until CP reload");
+    snprintf(toast_out, toast_cap, "CP capture hooks removed");
     return 1;
 }
 
@@ -3046,7 +3256,7 @@ static void run_startup_selftest_impl(const PilotApi *api)
             }
         }
 
-        /* Verify all 4 Stage-4 hook sites are either stock or exact Stage-4 patch */
+        /* Verify all Stage-4 hook sites are either stock or exact Stage-4 patch */
         if (inspect_hook_sites(api, &hook_mask) == 0) {
             cp_ok += CP_HOOK_SITE_COUNT;
         } else {
@@ -3101,27 +3311,27 @@ static void run_startup_selftest_impl(const PilotApi *api)
     const uint32_t need_cp = (uint32_t)(sizeof(kCpCoreAnchors) / sizeof(kCpCoreAnchors[0])) + CP_HOOK_SITE_COUNT;
     const int capture_known = hook_mask == 0u ||
         (hook_mask == CP_HOOK_ALL_MASK && capture_blob && state_kind == CP_STATE_STAGE4);
-    int all_ok = ap_ok == need_ap && cp_ok == need_cp && uipc_ok && caves_ok && capture_known && boot_g_read;
-    int boot_g_healed = 0;
-    int boot_g_heal_failed = 0;
-    /* Both a fresh CP and a retained set of our capture hooks start disarmed.
-     * Keep the hooks for outstanding completions in a retained session. */
-    if (all_ok && (boot_gf[0] & 0x10u)) {
-        static const uint8_t zero[4] = {0};
-        uint8_t back[4];
-        boot_g_healed = api->cp_mem->write &&
-            api->cp_mem->write(CP_VA_G_F0, zero, sizeof(zero)) == PILOT_STATUS_OK &&
-            api->cp_mem->read(CP_VA_G_F0, back, sizeof(back)) == PILOT_STATUS_OK &&
-            memcmp(back, zero, sizeof(zero)) == 0;
-        boot_g_heal_failed = !boot_g_healed;
-        all_ok = boot_g_healed;
-        snprintf(msg, sizeof(msg), "boot_G=%02x%02x%02x%02x hooks=0x%x %s",
-                 boot_gf[0], boot_gf[1], boot_gf[2], boot_gf[3], (unsigned)hook_mask,
-                 boot_g_healed ? "cleared and verified" : "could not be cleared");
-        log_event(boot_g_healed ? "WARN" : "ERROR",
-                  boot_g_healed ? "CP_BOOT_G_SELFHEAL" : "CP_BOOT_G_SELFHEAL_FAIL", msg);
-        if (boot_g_healed)
-            trace_emit(api, "[BOOT_G] stale G_F0..3 healed to 00000000");
+    int stale_trigger = 0;
+    for (size_t i = 0; i < TRIGGER_COUNT; ++i)
+        stale_trigger |= boot_gf[1] == kTriggerMaskG_F1[i];
+    const int stale_capture = boot_g_read && ((boot_gf[0] & 0x10u) || stale_trigger);
+    int legacy_bypass = 0;
+    uint8_t notify_gate[2];
+    if (uipc_ok && api->cp_mem->read(CP_VA_1007_GATE, notify_gate, sizeof(notify_gate)) == PILOT_STATUS_OK) {
+        legacy_bypass = memcmp(notify_gate, kGateBypass, sizeof(notify_gate)) == 0;
+        if (!legacy_bypass && memcmp(notify_gate, kGateStock, sizeof(notify_gate)) != 0) {
+            snprintf(msg, sizeof(msg), "unexpected gate bytes %02x %02x", notify_gate[0], notify_gate[1]);
+            log_event("WARN", "CP_1007_GATE_FOREIGN", msg);
+        }
+    }
+    /* Keep the native press/release transaction intact. Clearing F1 after
+     * press can suppress the matching release even though S1 goes low. */
+    const int all_ok = ap_ok == need_ap && cp_ok == need_cp && uipc_ok && caves_ok &&
+        capture_known && boot_g_read && !stale_capture && !legacy_bypass;
+    if (stale_capture || legacy_bypass) {
+        snprintf(msg, sizeof(msg), "boot_G=%02x%02x%02x%02x hooks=0x%x legacy_1007=%d (0 writes)",
+                 boot_gf[0], boot_gf[1], boot_gf[2], boot_gf[3], (unsigned)hook_mask, legacy_bypass);
+        log_event("WARN", "PRECAP_BOOT_RESIDUAL_LOCK", msg);
     }
 
     pthread_mutex_lock(&g_state_lock);
@@ -3133,10 +3343,7 @@ static void run_startup_selftest_impl(const PilotApi *api)
     g_hooks_installed = (hook_mask == CP_HOOK_ALL_MASK) ? 1 : 0;
     g_safety_ready = all_ok ? 1 : 0;
     g_safety_locked = all_ok ? 0 : 1;
-    if (boot_g_healed)
-        memset(g_last_gf, 0, sizeof(g_last_gf));
-    else
-        memcpy(g_last_gf, boot_gf, sizeof(g_last_gf));
+    memcpy(g_last_gf, boot_gf, sizeof(g_last_gf));
     pthread_mutex_unlock(&g_state_lock);
 
     /* Refresh menu labels/guides now that appFw base and g_lang_off are resolved. */
@@ -3149,35 +3356,8 @@ static void run_startup_selftest_impl(const PilotApi *api)
                  (unsigned)ap_ok, (unsigned)need_ap, (unsigned)cp_ok, (unsigned)need_cp,
                  (unsigned)hook_mask, boot_gf[0], boot_gf[1], boot_gf[2], boot_gf[3], kCpStateNames[state_kind]);
         log_event("INFO", "SELFTEST_PASS", msg);
-        /* Restore the exact legacy bypass if it is still present in CP RAM. */
-        {
-            uint8_t gb[2] = { 0 };
-            if (api->cp_mem && api->cp_mem->read &&
-                api->cp_mem->read(CP_VA_1007_GATE, gb, sizeof(gb)) == PILOT_STATUS_OK) {
-                if (memcmp(gb, kGateBypass, sizeof(gb)) == 0) {
-                    char gm[96];
-                    if (gate_bypass_restore(api, gm, sizeof(gm))) {
-                        log_event("WARN", "CP_1007_GATE_SELFHEAL",
-                                  "found a leftover 0x1007 gate patch from a previous session; restored stock");
-                        trace_emit(api, "[GATE] leftover patch healed at boot");
-                    } else {
-                        log_event("ERROR", "CP_1007_GATE_SELFHEAL_FAIL", gm);
-                    }
-                } else if (memcmp(gb, kGateStock, sizeof(gb)) != 0) {
-                    char gm[96];
-                    snprintf(gm, sizeof(gm), "gate bytes %02x %02x are neither stock nor ours; left alone",
-                             gb[0], gb[1]);
-                    log_event("WARN", "CP_1007_GATE_FOREIGN", gm);
-                }
-            }
-        }
-
-        if (boot_g_healed)
-            ui_toast(t->toast_ready_healed, 4500u);
-        else
-            ui_toast(t->toast_ready_off, 3500u);
-    } else if (boot_g_heal_failed) {
-        ui_toast(t->toast_heal_fail, 5000u);
+    } else if (stale_capture || legacy_bypass) {
+        ui_toast(t->toast_boot_residual, 5000u);
     } else if (ap_ok == need_ap && cp_ok == need_cp && !uipc_ok) {
         log_event("WARN", "SAFETY_LOCK_NO_CP_BASE", "AP/CP anchors OK but CP UIPC v4 base absent -> LOCKED");
         ui_toast(t->toast_need_cp_base_boot, 5000u);
@@ -3375,6 +3555,7 @@ static void read_ap_batch_view_fail_dbg(const PilotApi *api, uintptr_t base)
 
 struct pipe_snap {
     uint32_t cap_mode;
+    int32_t drive_type, drive_speed, frame_mode_source;
     uint32_t d37;
     uint8_t  d30blk[16];   /* full ctx D30..D3F block (d3C = capture ctx mode) */
     uint8_t  gf[4];
@@ -3388,6 +3569,7 @@ struct pipe_snap {
     uint32_t m_6604, m_6608, budget_660c, cnt_6618;
     enum cp_state_kind state_kind;
     uint32_t preq, vdf_pub, vdf_hit, vdf_pass, vdf_ovw, raw_prn, tok;
+    uint32_t hi_drop_pub, hi_drop_hit, hi_drop_fail;
     uint8_t  g73_ok, g73;
     uint32_t sess_v[3], sess_p[3]; /* session transition stack entries */
     uint32_t ap_1b3d; /* 0xFFFFFFFF = AP read unavailable */
@@ -3522,6 +3704,15 @@ static const char *collect_utc_now(const PilotApi *api)
     return buf;
 }
 
+static unsigned long long collect_monotonic_ms(void);
+
+struct shutter_trace {
+    uintptr_t offsets[5];
+    uint32_t last[5];
+    uint32_t valid;
+    unsigned events;
+};
+
 struct collect_ctx {
     struct pipe_snap prev;
     struct collect_play_state play_prev;
@@ -3557,7 +3748,69 @@ struct collect_ctx {
 
     /* Capture-window recorder. */
     struct win_state win;
+    struct shutter_trace shutter;
 };
+
+static void collect_shutter_resolve(const PilotApi *api, uintptr_t base,
+                                    struct shutter_trace *trace)
+{
+    /* 0x1003 and 0x1006 are native button states. 0x015e is the source
+     * given to the capture model at execute_cap_seq_i (0x02DFB8A4). */
+    static const struct {
+        uintptr_t getter;
+        uintptr_t storage;
+    } fields[] = {
+        { 0x02F884E0u, APPFW_MEMORY_S1_OFF },
+        { 0x02F88558u, APPFW_MEMORY_S2_OFF },
+        { 0x02F6F8D8u, 0x08D2E3B8u },
+        { 0x02F6F8ECu, 0x08D2E3BCu },
+    };
+    if (base == 0u || !api->memory_read)
+        return;
+    for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i) {
+        uint8_t code[20];
+        if (api->memory_read(base + fields[i].getter, code, sizeof(code)) == PILOT_STATUS_OK &&
+            decode_prop_getter(code, sizeof(code), fields[i].getter) == fields[i].storage)
+            trace->offsets[i] = fields[i].storage;
+    }
+    trace->offsets[4] = g_play_gate_off[GATE_STILL_IMG_SHOOT];
+}
+
+static void collect_shutter_state(const PilotApi *api, uintptr_t base,
+                                  struct shutter_trace *trace)
+{
+    if (base == 0u || !api->memory_read || trace->events >= COLLECT_MAX_EVENTS)
+        return;
+    const unsigned long long ms = collect_monotonic_ms();
+    uint32_t values[5] = { 0 };
+    uint32_t valid = 0u;
+    for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); ++i) {
+        uint8_t raw[4];
+        if (trace->offsets[i] &&
+            api->memory_read(base + trace->offsets[i], raw, sizeof(raw)) == PILOT_STATUS_OK) {
+            valid |= 1u << i;
+            values[i] = rd_u32_le(raw, 0u);
+        }
+    }
+    if (trace->events && trace->valid == valid && memcmp(trace->last, values, sizeof(values)) == 0)
+        return;
+    trace->valid = valid;
+    memcpy(trace->last, values, sizeof(values));
+    ++trace->events;
+
+    char value_text[5][12];
+    for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); ++i) {
+        if (valid & (1u << i))
+            snprintf(value_text[i], sizeof(value_text[i]), "%u", (unsigned)values[i]);
+        else
+            snprintf(value_text[i], sizeof(value_text[i]), "n/a");
+    }
+    char line[192];
+    snprintf(line, sizeof(line),
+             "[SHUTTER] mono_ms=%llu s1=%s s2=%s trigger_set=%s trigger_act=%s shooting=%s",
+             ms, value_text[0], value_text[1], value_text[2], value_text[3], value_text[4]);
+    trace_emit(api, line);
+}
 
 /* --- v5.4.0: publish the real completion count.
  *
@@ -3627,7 +3880,6 @@ static void fix_publish_step(const PilotApi *api, const struct pipe_snap *snap,
             uint32_t v = (++g_fix.ping_tick & 1u) ? 1u : 2u;
             uint8_t pv[4] = { (uint8_t)v, 0, 0, 0 };
             (void)api->cp_mem->write(FIX_PING_ADDR, pv, sizeof(pv));
-            g_ping_used = 1;
             g_fix.last_ping_ms = mono_ms;
         }
         if (mono_ms - g_fix.ready_ms > FIX_TIMEOUT_MS) {
@@ -3722,8 +3974,6 @@ static void fix_publish_step(const PilotApi *api, const struct pipe_snap *snap,
 }
 
 
-static unsigned long long collect_monotonic_ms(void);
-
 static int collect_sample_impl(const PilotApi *api, struct pipe_snap *snap)
 {
     uint8_t mode[4], d30[16], pool[56], gf[4], ctrl[48], ts[12];
@@ -3765,6 +4015,16 @@ static int collect_sample_impl(const PilotApi *api, struct pipe_snap *snap)
         return 0;
 
     snap->cap_mode    = rd_u32_le(mode, 0u);
+    snap->drive_type = -1;
+    snap->drive_speed = -1;
+    snap->frame_mode_source = -1;
+    uint8_t drive[8];
+    if (api->cp_mem->read(CP_VA_DRIVE_TYPE, drive, sizeof(drive)) == PILOT_STATUS_OK) {
+        snap->drive_type = (int32_t)rd_u32_le(drive, 0u);
+        snap->drive_speed = (int32_t)rd_u32_le(drive, 4u);
+    }
+    if (api->cp_mem->read(CP_VA_FRAME_MODE_SOURCE, mode, sizeof(mode)) == PILOT_STATUS_OK)
+        snap->frame_mode_source = (int32_t)rd_u32_le(mode, 0u);
     snap->d37         = d30[7];
     memcpy(snap->d30blk, d30, sizeof(snap->d30blk));
     snap->sess_v[0] = rd_u32_le(sess, 0u);  snap->sess_p[0] = rd_u32_le(sess, 4u);
@@ -3798,6 +4058,12 @@ static int collect_sample_impl(const PilotApi *api, struct pipe_snap *snap)
         uint8_t rb4[4] = { 0 };
         if (api->cp_mem->read(CP_VA_RAW_U_BASE, rb4, sizeof(rb4)) == PILOT_STATUS_OK)
             snap->raw_u_base = rd_u32_le(rb4, 0u);
+        uint8_t hi_drop[12];
+        if (api->cp_mem->read(CP_VA_HI_DROP_STATS, hi_drop, sizeof(hi_drop)) == PILOT_STATUS_OK) {
+            snap->hi_drop_pub = rd_u32_le(hi_drop, 0u);
+            snap->hi_drop_hit = rd_u32_le(hi_drop, 4u);
+            snap->hi_drop_fail = rd_u32_le(hi_drop, 8u);
+        }
     }
 
     {
@@ -3833,6 +4099,8 @@ static int collect_sample(const PilotApi *api, struct pipe_snap *snap)
 static int snap_equal(const struct pipe_snap *a, const struct pipe_snap *b)
 {
     return a->cap_mode == b->cap_mode &&
+           a->drive_type == b->drive_type && a->drive_speed == b->drive_speed &&
+           a->frame_mode_source == b->frame_mode_source &&
            a->d37 == b->d37 &&
            memcmp(a->d30blk, b->d30blk, sizeof(a->d30blk)) == 0 &&
            memcmp(a->sess_v, b->sess_v, sizeof(a->sess_v)) == 0 &&
@@ -3849,6 +4117,8 @@ static int snap_equal(const struct pipe_snap *a, const struct pipe_snap *b)
            a->state_kind == b->state_kind &&
            a->preq == b->preq && a->vdf_pub == b->vdf_pub && a->vdf_hit == b->vdf_hit &&
            a->vdf_pass == b->vdf_pass &&
+           a->hi_drop_pub == b->hi_drop_pub && a->hi_drop_hit == b->hi_drop_hit &&
+           a->hi_drop_fail == b->hi_drop_fail &&
            a->vdf_ovw == b->vdf_ovw && a->raw_prn == b->raw_prn && a->tok == b->tok &&
            a->g73_ok == b->g73_ok && a->g73 == b->g73 &&
            a->ap_1b3d == b->ap_1b3d &&
@@ -3876,7 +4146,7 @@ static unsigned long long collect_monotonic_ms(void)
 
 static void collect_emit_line(const PilotApi *api, uint32_t t_ms, const struct pipe_snap *s)
 {
-    char line[704];
+    char line[832];
     char apbuf[16];
     if (s->ap_1b3d == 0xFFFFFFFFu)
         snprintf(apbuf, sizeof(apbuf), "n/a");
@@ -3905,8 +4175,9 @@ static void collect_emit_line(const PilotApi *api, uint32_t t_ms, const struct p
              "G=%02x%02x%02x%02x ctrl=(st=%u,q=%u,m=%u,lim=%u) "
              "ts=(en=%u,cnt=%u) inf=%u pool=(a=%u,f=%u,u=%u,lim=%u,ref=%u) rbase=%u wbuf=%s "
              "sess=(v=%u,%u,%u p=%u,%u,%u) "
-             "acct=(m04=%u,m08=%u,bud=%u,c18=%u) 1b3d=%s cp_state=%s "
+             "acct=(m04=%u,m08=%u,bud=%u,c18=%u) drive=(type=%d,speed=%d,frame_mode=%d) 1b3d=%s cp_state=%s "
              "s4=(preq=%u,vdf=%u/%u,ovw=%u,prn=%u,tok=%u) pass=%u g73=%s rx=%s "
+             "hi_drop=(pub=%u,hit=%u,post_fail=%u) "
              "ap=(ok=%u,type=%u,reg=%llu,ntf=%lld,cur=%llx,end=%llx)",
              (unsigned)t_ms, collect_monotonic_ms(),
              (unsigned)s->cap_mode, (unsigned)s->d37,
@@ -3920,10 +4191,12 @@ static void collect_emit_line(const PilotApi *api, uint32_t t_ms, const struct p
              (unsigned)s->sess_p[0], (unsigned)s->sess_p[1], (unsigned)s->sess_p[2],
              (unsigned)s->m_6604, (unsigned)s->m_6608,
              (unsigned)s->budget_660c, (unsigned)s->cnt_6618,
+             (int)s->drive_type, (int)s->drive_speed, (int)s->frame_mode_source,
              apbuf, kCpStateNames[s->state_kind],
              (unsigned)s->preq, (unsigned)s->vdf_pub, (unsigned)s->vdf_hit,
              (unsigned)s->vdf_ovw, (unsigned)s->raw_prn, (unsigned)s->tok,
              (unsigned)s->vdf_pass, g73buf, rxbuf,
+             (unsigned)s->hi_drop_pub, (unsigned)s->hi_drop_hit, (unsigned)s->hi_drop_fail,
              (unsigned)s->ap.valid, (unsigned)s->ap.type,
              (unsigned long long)s->ap.registered, (long long)s->ap.notified,
              (unsigned long long)s->ap.current, (unsigned long long)s->ap.end_current);
@@ -4533,6 +4806,8 @@ static void collect_play_state(const PilotApi *api, uintptr_t base, struct colle
     }
 }
 
+#include "pilot_precapture_first_trace.inc"
+
 static void collect_run_session(const PilotApi *api, uint32_t max_samples /* 0 = until stop */)
 {
     char line[560];
@@ -4543,6 +4818,7 @@ static void collect_run_session(const PilotApi *api, uint32_t max_samples /* 0 =
 
     struct collect_ctx ctx;
     memset(&ctx, 0, sizeof(ctx));
+    struct first_trace journal = { 0 };
 
     int armed;
     uint32_t hmask;
@@ -4554,13 +4830,19 @@ static void collect_run_session(const PilotApi *api, uint32_t max_samples /* 0 =
     appfw_base = g_appfw_base;
     cfg_snap = g_cfg;
     pthread_mutex_unlock(&g_state_lock);
+    collect_shutter_resolve(api, appfw_base, &ctx.shutter);
 
-    if (api->file && api->file->write) {
-        snprintf(line, sizeof(line), "=== A6700 PreCap Collect Session (%s) ===\n", STAGE4_VERSION);
-        (void)api->file->write(api->file, TRACE_FILE_NAME, line);
+    snprintf(line, sizeof(line), "=== A6700 PreCap Collect Session (%s) ===\n", STAGE4_VERSION);
+    if (!start_trace_file(api, line, 1)) {
+        log_event("ERROR", "COLLECT_LOG_UNAVAILABLE", "trace could not be opened; previous trace retained if archive failed");
+        ui_toast(ui_str()->toast_collect_abort, 4500u);
+        return;
+    }
+    {
         snprintf(line, sizeof(line),
-                 "[COLLECT_META] utc=%s armed=%d hooks=0x%x mode=%s time=%s trig=%s headroom=%u",
+                 "[COLLECT_META] utc=%s mono_ms=%llu armed=%d hooks=0x%x mode=%s time=%s trig=%s headroom=%u",
                  utc[0] ? utc : "no-utc",
+                 collect_monotonic_ms(),
                  armed, (unsigned)hmask,
                  kLimitModeChoices[cfg_snap.limit_mode_idx],
                  kPreTimeChoices[cfg_snap.pre_time_idx],
@@ -4572,11 +4854,7 @@ static void collect_run_session(const PilotApi *api, uint32_t max_samples /* 0 =
          * even when the operator only sends the session that failed. */
         trace_boot_banner(api);
 
-        /* The field plan belongs after the header rewrite, otherwise the boot
-         * copy is wiped and the operator never sees it in the file they send. */
-        trace_emit(api, "[RUNBOOK] 1) arm pre-capture, shoot 3, wait for the card LED to go out");
-        trace_emit(api, "[RUNBOOK] 2) turn pre-capture OFF, then press PLAY (this is the gate test)");
-        trace_emit(api, "[RUNBOOK] 3) shoot a normal burst of 3, then stop Collect Mode");
+        trace_emit(api, "[RUNBOOK] Reproduce once and retain both current and previous traces and event logs.");
 
         {
             char map[600];
@@ -4614,6 +4892,10 @@ static void collect_run_session(const PilotApi *api, uint32_t max_samples /* 0 =
             break;
         if (max_samples != 0u && ctx.samples >= max_samples)
             break;
+
+        /* Save the CP journal before the other, larger AP/CP reads. */
+        first_trace_poll(api, &journal, 0);
+        collect_shutter_state(api, appfw_base, &ctx.shutter);
 
         /* Pipeline first, so the PLAY sample in the same poll can quote the
          * CP state it was taken alongside. */
@@ -4684,9 +4966,20 @@ static void collect_run_session(const PilotApi *api, uint32_t max_samples /* 0 =
         collect_window(api, appfw_base, &ctx, snap.ctrl_st, snap.tok);
 
         ++ctx.samples;
-        sleep_ms(COLLECT_SAMPLE_MS);
+        /* Keep the full AP/CP sampling rate unchanged. Drain the small
+         * first-frame journal between polls while it can still grow. */
+        if (journal.session && journal.next < FIRST_TRACE_CAPACITY) {
+            for (unsigned ms = 20u; ms < COLLECT_SAMPLE_MS; ms += 20u) {
+                sleep_ms(20u);
+                first_trace_poll(api, &journal, 0);
+            }
+            sleep_ms(20u);
+        } else {
+            sleep_ms(COLLECT_SAMPLE_MS);
+        }
     }
 
+    first_trace_poll(api, &journal, 1);
     snprintf(line, sizeof(line),
              "[COLLECT_DONE] status=%s samples=%u events=%u errs=%u peak_q=%u end_q=%u "
              "peak_ref=%u end_ref=%u end_inf=%u vdf=%u/%u ovw=%u prune=%u end_tok=%u "
@@ -5188,26 +5481,75 @@ static void apply_if_currently_armed(const char *fallback_toast)
     }
 }
 
+static uint32_t precap_menu_choice_mask(size_t row)
+{
+    if (row != 1u && row != 3u)
+        return UINT32_MAX;
+    pthread_mutex_lock(&g_cp_lock);
+    pthread_mutex_lock(&g_state_lock);
+    struct stage4_config cfg = g_cfg;
+    const PilotApi *api = g_api;
+    const uintptr_t base = g_appfw_base;
+    pthread_mutex_unlock(&g_state_lock);
+    const struct precap_capacity p = precap_read_capacity(api, base);
+    const uint32_t mask = row == 3u ? precap_capacity_reserves(p) :
+        (precap_capacity_normalize(p, &cfg) ? precap_capacity_ranges(p, cfg.headroom_idx) : 0u);
+    pthread_mutex_unlock(&g_cp_lock);
+    return mask;
+}
+
+static void apply_capacity_option(int32_t choice, int is_reserve)
+{
+    pthread_mutex_lock(&g_cp_lock);
+    pthread_mutex_lock(&g_state_lock);
+    const PilotApi *api = g_api;
+    const uintptr_t base = g_appfw_base;
+    const int armed = g_precap_armed;
+    struct stage4_config next = g_cfg;
+    pthread_mutex_unlock(&g_state_lock);
+    const struct precap_capacity p = precap_read_capacity(api, base);
+    const uint32_t choices = is_reserve ? precap_capacity_reserves(p) :
+        (precap_capacity_normalize(p, &next) ? precap_capacity_ranges(p, next.headroom_idx) : 0u);
+    char toast[160] = { 0 };
+    if (choices & (1u << choice)) {
+        if (is_reserve)
+            next.headroom_idx = headroom_cfg_idx_from_menu(choice);
+        else
+            apply_range_idx_to_cfg(choice, &next);
+        uint32_t word = precap_capacity_normalize(p, &next);
+        if (word && (!armed || apply_cp_precap_state(1, 0, &next, toast, sizeof(toast)))) {
+            pthread_mutex_lock(&g_state_lock);
+            if (armed) {
+                /* The final arm check reads the active format again. Use that
+                 * verified range even if it differs from the menu preview. */
+                next = g_cfg;
+                word = g_precap_capacity_word;
+            } else {
+                precap_commit_capacity_locked(api, &next);
+            }
+            pthread_mutex_unlock(&g_state_lock);
+            const char *range = kRangeLogNames[range_idx_from_cfg(&next)];
+            if (is_reserve)
+                snprintf(toast, sizeof(toast), "RAW: %u slots / %s, max %uf",
+                         (unsigned)kHeadroomSlots[next.headroom_idx], range, (unsigned)(word >> 16u));
+            else
+                snprintf(toast, sizeof(toast), "Range: %s / max %uf", range, (unsigned)(word >> 16u));
+            log_event("INFO", "OPT_BUFFER_BUDGET", toast);
+        }
+    }
+    pthread_mutex_lock(&g_state_lock);
+    g_menu_options[1].value = range_idx_from_cfg(&g_cfg);
+    g_menu_options[3].value = headroom_menu_idx_from_cfg(g_cfg.headroom_idx);
+    pthread_mutex_unlock(&g_state_lock);
+    pthread_mutex_unlock(&g_cp_lock);
+    ui_toast(toast[0] ? toast : "PreCap: RAW buffer option unavailable", 2800u);
+}
+
 static void on_range_change(PilotUiOption *opt, void *user)
 {
     (void)user;
-    if (!opt || opt->value < 0 || opt->value >= PRE_RANGE_COUNT)
-        return;
-    const PilotApi *api;
-    const struct precap_i18n *t = ui_str();
-    char logmsg[128];
-    char toast[128];
-
-    pthread_mutex_lock(&g_state_lock);
-    apply_range_idx_to_cfg(opt->value, &g_cfg);
-    api = g_api;
-    cfg_save_locked(api, &g_cfg);
-    pthread_mutex_unlock(&g_state_lock);
-
-    snprintf(logmsg, sizeof(logmsg), "PreCap Range -> %s", kRangeLogNames[opt->value]);
-    log_event("INFO", "OPT_RANGE", logmsg);
-    snprintf(toast, sizeof(toast), t->toast_range_fmt, t->range_choices[opt->value]);
-    apply_if_currently_armed(toast);
+    if (opt && opt->value >= 0 && opt->value < PRE_RANGE_COUNT)
+        apply_capacity_option(opt->value, 0);
 }
 
 static void on_trigger_change(PilotUiOption *opt, void *user)
@@ -5235,25 +5577,8 @@ static void on_trigger_change(PilotUiOption *opt, void *user)
 static void on_headroom_change(PilotUiOption *opt, void *user)
 {
     (void)user;
-    if (!opt || opt->value < 0 || opt->value >= HEADROOM_COUNT)
-        return;
-    const PilotApi *api;
-    const struct precap_i18n *t = ui_str();
-    const int32_t cfg_idx = headroom_cfg_idx_from_menu(opt->value);
-    char msg[128];
-    char toast[128];
-
-    pthread_mutex_lock(&g_state_lock);
-    g_cfg.headroom_idx = cfg_idx;
-    api = g_api;
-    cfg_save_locked(api, &g_cfg);
-    pthread_mutex_unlock(&g_state_lock);
-
-    snprintf(msg, sizeof(msg), "RAW Headroom -> %s (%u slots)",
-             kHeadroomChoices[cfg_idx], (unsigned)kHeadroomSlots[cfg_idx]);
-    log_event("INFO", "OPT_HEADROOM", msg);
-    snprintf(toast, sizeof(toast), t->toast_headroom_fmt, t->headroom_choices[opt->value]);
-    apply_if_currently_armed(toast);
+    if (opt && opt->value >= 0 && opt->value < HEADROOM_COUNT)
+        apply_capacity_option(opt->value, 1);
 }
 
 /* --- Runtime read-only collector toggle (0 writes, reset to OFF on boot) --- */
@@ -5326,7 +5651,7 @@ static void on_collect_toggle(PilotUiOption *opt, void *user)
         {
             char cdet[224];
             snprintf(cdet, sizeof(cdet),
-                     "session start (0 writes): mode=%s time=%s trig=%s headroom=%u armed=%d",
+                     "session start: mode=%s time=%s trig=%s headroom=%u armed=%d",
                      kLimitModeChoices[cfg_snap.limit_mode_idx],
                      kPreTimeChoices[cfg_snap.pre_time_idx],
                      kTriggerChoices[cfg_snap.trigger_idx],
@@ -5635,19 +5960,18 @@ PilotStatus pilot_module_init(const PilotApi *api)
     g_reconcile_last_u = 0u;
     g_ui_registered = 0;
     g_hook_mask = 0;
-    g_log_lines = 0;
     g_err_count = 0;
     g_precap_gate_lost = 0;
     g_precap_gate_recovered = 0;
     g_precap_cp_restart_pending = 0;
+    g_precap_capacity_word = 0;
+    memset(g_precap_fps, 0, sizeof(g_precap_fps));
     memset(g_last_gf, 0, sizeof(g_last_gf));
     pthread_mutex_unlock(&g_state_lock);
 
-    if (api->file && api->file->write) {
-        char hdr[160];
-        snprintf(hdr, sizeof(hdr), "=== A6700 Pre-Capture Stage-4 Log (%s) ===\n", STAGE4_VERSION);
-        (void)api->file->write(api->file, LOG_FILE_NAME, hdr);
-    }
+    start_event_log(api);
+    if (!start_trace_file(api, "=== A6700 PreCap startup trace ===\n", 0))
+        log_event("WARN", "TRACE_LOG_UNAVAILABLE", "trace could not be opened; using the event log");
 
     if (api->log && api->log->print)
         (void)api->log->print("PRECAP_STAGE4_INIT " STAGE4_VERSION " boot_armed=0");
@@ -5666,7 +5990,9 @@ PilotStatus pilot_module_init(const PilotApi *api)
 
     pthread_mutex_lock(&g_state_lock);
     g_memory_normal_armed = g_cfg.normal_armed;
-    __atomic_store_n(&g_memory_startup_icon_dial, -1, __ATOMIC_RELEASE);
+    char recall_info[96];
+    snprintf(recall_info, sizeof(recall_info), "normal=%d mr_saved=0x%x mr_on=0x%x; waits for verified idle view",
+             g_memory_normal_armed, (unsigned)g_cfg.memory_saved, (unsigned)g_cfg.memory_armed);
     g_menu_options[0].value = 0; /* Boot-default OFF */
     g_menu_options[1].value = range_idx_from_cfg(&g_cfg);
     g_menu_options[2].value = g_cfg.trigger_idx;
@@ -5674,6 +6000,7 @@ PilotStatus pilot_module_init(const PilotApi *api)
     g_menu_options[4].value = 0; /* Collect Mode boot-default OFF */
     const int32_t photo_key = g_cfg.photo_key_idx;
     pthread_mutex_unlock(&g_state_lock);
+    log_event("INFO", "PRECAP_BOOT_RECALL", recall_info);
 
     apply_ui_language(camera_ui_language());
 
@@ -5682,6 +6009,12 @@ PilotStatus pilot_module_init(const PilotApi *api)
         pthread_mutex_lock(&g_state_lock);
         g_ui_registered = 1;
         pthread_mutex_unlock(&g_state_lock);
+#ifndef STAGE4_HOST_TEST
+        PilotUiRegisterChoiceMaskFn register_mask = (PilotUiRegisterChoiceMaskFn)dlsym(
+            RTLD_DEFAULT, PILOT_UI_REGISTER_CHOICE_MASK);
+        if (register_mask)
+            (void)register_mask(MODULE_UI_NAME, precap_menu_choice_mask);
+#endif
         ui_register_option_help(MODULE_UI_NAME, g_menu_helps, MENU_OPT_COUNT);
         ui_register_lang_cb(MODULE_UI_NAME, on_ui_lang_change, NULL);
         char message[96];
@@ -5756,6 +6089,8 @@ void stage4_test_reset(void)
     g_precap_gate_lost = 0;
     g_precap_gate_recovered = 0;
     g_precap_cp_restart_pending = 0;
+    g_precap_capacity_word = 0;
+    memset(g_precap_fps, 0, sizeof(g_precap_fps));
     memset(g_last_gf, 0, sizeof(g_last_gf));
     cfg_set_defaults(&g_cfg);
     init_play_field_offsets();
@@ -5811,6 +6146,7 @@ int stage4_test_is_armed(void) { return g_precap_armed; }
 int stage4_test_hooks_installed(void) { return g_hooks_installed; }
 uint32_t stage4_test_hook_mask(void) { return g_hook_mask; }
 PilotUiOption *stage4_test_get_options(size_t *n) { if (n) *n = MENU_OPT_COUNT; return g_menu_options; }
+uint32_t stage4_test_choice_mask(size_t row) { return precap_menu_choice_mask(row); }
 
 /* Expose the resolved PLAY-gate inputs so host tests can pin them. */
 size_t stage4_test_play_field_count(void) { return PLAY_GATE_COUNT; }
