@@ -10,6 +10,9 @@ A **v5.9.0** Pilot module for the **Sony ILCE-6700 (α6700), firmware Ver.2.00**
 
 - 相机需要预先安装 [Himpq/Pilot](https://github.com/Himpq/Pilot) 的 **AP 运行环境（ABI v2）和 CP UIPC v4 底座**。预拍支持电子快门 **Hi、Hi+**。Mid、Lo 使用原厂连拍。其他机型或固件版本未经验证。
 - Requires the **Pilot AP runtime (ABI v2) and CP UIPC v4** on the camera. Pre-capture supports electronic-shutter **Hi and Hi+**. Mid and Lo use normal continuous shooting. Other bodies and firmware versions are unverified.
+- **存储卡建议 / Recommended SD card**\
+  推荐使用 **UHS-II V90 SD 卡**，尤其是在 Hi 或 Hi+ 档连续多轮预拍 RAW 时，以提高持续写入速度、缩短等待缓存写入的时间。V90 表示在标准测试条件下最低顺序写入速度为 **90 MB/s**。\
+  Use a **UHS-II V90 SD card** for higher sustained write speeds and faster buffer clearing, especially when shooting repeated RAW bursts with Hi or Hi+ pre-capture. V90 specifies a minimum sequential write speed of **90 MB/s** under standard test conditions. [Sony Help Guide](https://helpguide.sony.net/ilc/2320/v1/en/contents/0002H_usable_memory_card.html) · [SD Association Speed Class](https://www.sdcard.org/developers/sd-standard-overview/speed-class/)
 
 **Pilot 刷写风险与责任**\
 刷写 Pilot 底座会写入相机闪存。固件或补丁不匹配、写入中断或校验失败可能导致启动失败、设备变砖、数据丢失，并可能影响原厂保修或升级。请先备份数据，并按照 Pilot 上游文档操作。在适用法律允许的范围内，本项目及维护者不对安装、刷写、升级或恢复 Pilot 底座过程中产生的设备损坏、数据丢失或其他损失承担责任。
