@@ -38,6 +38,7 @@ extern uintptr_t stage4_test_play_field_literal(size_t i);
 extern uintptr_t stage4_test_prop_getter(size_t i);
 extern int stage4_test_reconcile_step(void);
 extern uintptr_t stage4_test_wbuf_off(int slot);
+extern uintptr_t stage4_test_raw_freed_off(void);
 extern uintptr_t stage4_test_lang_off(void);
 extern int stage4_test_get_lang(void);
 extern void stage4_test_notify_lang(int lang);
@@ -186,6 +187,7 @@ static uintptr_t g_getter_shift_va = 0;
 static int32_t g_wbuf_s1 = 0;
 static int32_t g_wbuf_s2 = 0;
 static int g_wbuf_served = 1;
+static uint32_t g_raw_freed = 0;
 /* Camera system language property 0x05EA (0x08D38A0C): 0x00=EN, 0x19=ZH_CN. */
 static uint32_t g_cam_lang = 0u;
 static int g_cam_lang_served = 1;
@@ -273,6 +275,7 @@ static void mock_reset(void)
     g_wbuf_s1 = 0;
     g_wbuf_s2 = 0;
     g_wbuf_served = 1;
+    g_raw_freed = 0u;
     g_cam_lang = 0u;
     g_cam_lang_served = 1;
     g_mock_ui_lang = PILOT_UI_LANG_EN;
@@ -533,6 +536,7 @@ static const struct getter_blob g_getter_blobs[] = {
     { 0x02F6F8ECu, { 0x80,0xED,0x02,0xF0,0x81,0x84,0x96,0xD2,0x00,0x60,0x3E,0x91,0x00,0x00,0x01,0x8B,0xC0,0x03,0x5F,0xD6 } },  /* 0x015e act */
     { 0x02F81938u, { 0x00,0xED,0x02,0xB0,0x00,0x60,0x3E,0x91,0x00,0x68,0x40,0x91,0x00,0xE0,0x22,0x91,0xC0,0x03,0x5F,0xD6,0x00,0xED,0x02,0xB0,0x00,0x60,0x3E,0x91 } },  /* 0x0998 wbuf1 -> 0x08D3D850 */
     { 0x02F81960u, { 0x00,0xED,0x02,0xB0,0x00,0x60,0x3E,0x91,0x00,0x68,0x40,0x91,0x00,0x20,0x23,0x91,0xC0,0x03,0x5F,0xD6,0x00,0xED,0x02,0xB0,0x00,0x60,0x3E,0x91 } },  /* 0x0999 wbuf2 -> 0x08D3D860 */
+    { 0x02F80CB8u, { 0x00,0xED,0x02,0xD0,0x00,0x60,0x3E,0x91,0x00,0x68,0x40,0x91,0x00,0xC0,0x0E,0x91,0xC0,0x03,0x5F,0xD6,0x00,0xED,0x02,0xD0,0x00,0x60,0x3E,0x91 } },  /* 0x0948 freed -> 0x08D3D348 */
     { 0x02F79714u, { 0x40,0xED,0x02,0xB0,0x00,0x60,0x3E,0x91,0x00,0x54,0x40,0x91,0x00,0xD0,0x29,0x91,0xC0,0x03,0x5F,0xD6,0x40,0xED,0x02,0xB0,0x00,0x60,0x3E,0x91 } },  /* 0x05EA lang  -> 0x08D38A0C */
 };
 #define GETTER_BLOB_COUNT (sizeof(g_getter_blobs) / sizeof(g_getter_blobs[0]))
@@ -720,6 +724,11 @@ static PilotStatus mock_mem_read(uintptr_t addr, void *out, size_t len)
     }
     if (g_wbuf_served && off == 0x08D3D860u && len == 4u) {
         memcpy(out, &g_wbuf_s2, 4u);
+        return PILOT_STATUS_OK;
+    }
+    /* RAW pool units of saved photos that AP has freed (0x0948). */
+    if (off == 0x08D3D348u && len == 4u) {
+        memcpy(out, &g_raw_freed, 4u);
         return PILOT_STATUS_OK;
     }
     /* Camera system language (0x05EA setting_language: 0x00=EN, 0x19=ZH_CN). */
@@ -913,7 +922,8 @@ static PilotStatus mock_cp_write(uint64_t va, const void *in, size_t len)
     ++g_cp_write_cnt;
     if (g_write_order_cnt < 64u) g_write_order[g_write_order_cnt++] = va;
     if (va == 0x0199EF90ull && g_fail_gf0_write) return PILOT_STATUS_IO;
-    if (va == CP_HOOKS_STATE_BASE + 0x140u && g_fail_tail_write) return PILOT_STATUS_IO;
+    if ((va == CP_HOOKS_STATE_BASE + 0x140u || va == CP_HOOKS_STATE_BASE + 0x144u) &&
+        g_fail_tail_write) return PILOT_STATUS_IO;
     struct mem_region *r = find_cp(va, len);
     if (!r) return PILOT_STATUS_RANGE;
     if (va == 0x0199EF90ull && len == 4u && g_press_at_arm_write &&
@@ -2180,6 +2190,122 @@ int main(void)
         printf("[PASS 34/37] v5.7.4 raw_u_base ARM seeding, gated reconcile, fallback, rbase/wbuf RO telemetry & unhook cleanup verified\n");
     }
 
+    /* T34h: raw_u_base follows the RAW units that AP freed (0x0948), photo by photo, while
+     * the card still writes and the shutter is half-pressed again. */
+    {
+        mock_reset();
+        seed_full_valid_a6700(1);
+        g_still_img_shoot = 0u;
+        assert(pilot_module_init(&api) == PILOT_STATUS_OK);
+        assert(stage4_test_raw_freed_off() == 0x08D3D348u);
+        struct mem_region *pl = find_cp(0x0198AE7Cull, 56u);
+        struct mem_region *ctrl = find_cp(0x0199176Cull, 48u);
+        memset(pl->data, 0, 56u);
+        pl->data[0x24] = 24u;
+        opts = stage4_test_get_options(&n_opt);
+        opts[0].value = 1;
+        opts[0].on_change(&opts[0], NULL);
+        assert(stage4_test_is_armed() == 1);
+        struct mem_region *st = find_cp(CP_HOOKS_STATE_BASE, 512u);
+        uint8_t *rbase = &st->data[(size_t)(((uint64_t)CP_HOOKS_STATE_BASE + 0x144ull) - st->base)];
+
+        /* Before the first idle match the count is not used: 0 CP traffic, 0 writes. */
+        pl->data[0x1C] = 92u;
+        pl->data[0x20] = 26u;
+        g_wbuf_s1 = 2;
+        g_recall_af = 1u;
+        g_raw_freed = 62u;
+        int writes = g_cp_write_cnt, reads = g_cp_read_calls;
+        for (int i = 0; i < 6; ++i) assert(stage4_test_reconcile_step() == 0);
+        assert(g_cp_write_cnt == writes && g_cp_read_calls == reads && rbase[0] == 0u);
+
+        /* Idle match: nothing in use, both counts are 0. */
+        pl->data[0x1C] = pl->data[0x20] = 0u;
+        g_wbuf_s1 = 0;
+        g_recall_af = 0u;
+        g_raw_freed = 0u;
+        assert(stage4_test_reconcile_step() == 0);
+
+        /* 33 photos taken (66 units). No CP traffic while AP takes a photo. */
+        pl->data[0x1C] = 92u;
+        pl->data[0x20] = 26u;
+        g_wbuf_s1 = 2;
+        g_recall_af = 1u;
+        g_raw_freed = 62u;
+        for (int busy = 0; busy < 3; ++busy) {
+            g_reg_set = busy == 0;
+            g_view_full_press = busy == 1;             /* still_shoot */
+            g_still_img_shoot = busy == 2;
+            g_play_read_count = busy == 2 ? 4u : 0u;   /* serves still_img_shoot */
+            reads = g_cp_read_calls;
+            assert(stage4_test_reconcile_step() == 0);
+            assert(g_cp_write_cnt == writes && g_cp_read_calls == reads);
+        }
+        g_still_img_shoot = 0u;
+        g_play_read_count = 0u;
+
+        /* Half-press with one frame in the queue and 2 photos waiting for the card. */
+        ctrl->data[0x1C] = 1u;
+        ctrl->data[0x0C] = 1u;
+        pl->data[0x2C] = 2u;
+        assert(stage4_test_reconcile_step() == 1);
+        assert(g_cp_write_cnt == writes + 1 && rbase[0] == 62u);
+        reads = g_cp_read_calls;
+        assert(stage4_test_reconcile_step() == 0); /* count unchanged: 0 CP traffic */
+        assert(g_cp_write_cnt == writes + 1 && g_cp_read_calls == reads);
+        g_raw_freed = 64u;                         /* the next photo */
+        assert(stage4_test_reconcile_step() == 1);
+        assert(g_cp_write_cnt == writes + 2 && rbase[0] == 64u);
+
+        /* A setting changed while the card writes keeps the count in use. */
+        ctrl->data[0x1C] = ctrl->data[0x0C] = pl->data[0x2C] = 0u;
+        g_recall_af = 0u;
+        opts[3].value = 0;
+        opts[3].on_change(&opts[3], NULL);
+        assert(st->data[8] == 8u && rbase[0] == 64u);
+        ctrl->data[0x1C] = ctrl->data[0x0C] = 1u;
+        pl->data[0x2C] = 2u;
+        g_recall_af = 1u;
+
+        /* A failed CP read or write is tried again. */
+        g_raw_freed = 66u;
+        g_fail_all_cp_reads = 1;
+        assert(stage4_test_reconcile_step() == 0 && rbase[0] == 64u);
+        g_fail_all_cp_reads = 0;
+        g_fail_tail_write = 1;
+        assert(stage4_test_reconcile_step() == 0 && rbase[0] == 64u);
+        g_fail_tail_write = 0;
+        assert(stage4_test_reconcile_step() == 1 && rbase[0] == 66u);
+
+        /* More freed than taken: never applied, and the count stays unused until idle. */
+        g_raw_freed = 68u;
+        assert(stage4_test_reconcile_step() == 0 && rbase[0] == 66u);
+        pl->data[0x1C] = 100u;
+        g_raw_freed = 70u;
+        assert(stage4_test_reconcile_step() == 0 && rbase[0] == 66u);
+
+        /* An idle camera with a different count (offset 4) keeps the old behaviour. */
+        ctrl->data[0x1C] = ctrl->data[0x0C] = pl->data[0x2C] = 0u;
+        g_wbuf_s1 = 0;
+        g_recall_af = 0u;
+        assert(stage4_test_reconcile_step() == 0);
+        assert(stage4_test_reconcile_step() == 0);
+        assert(stage4_test_reconcile_step() == 0);
+        assert(stage4_test_reconcile_step() == 1 && rbase[0] == 74u);
+        assert(stage4_test_reconcile_step() == 0);
+        g_recall_af = 1u;
+        pl->data[0x1C] = 110u;
+        g_raw_freed = 78u;
+        assert(stage4_test_reconcile_step() == 0 && rbase[0] == 74u);
+
+        g_wbuf_s1 = 1;
+        (void)stage4_test_collect_toggle(1);
+        stage4_test_collect_run(1);
+        (void)stage4_test_collect_toggle(0);
+        assert(strstr(g_trace_buf, "rbase=74 wbuf=1 freed=78") != NULL);
+        printf("[PASS 34h] raw_u_base follows the freed RAW units photo by photo\n");
+    }
+
     /* T35: Pre-Shoot Range and RAW Headroom schema-4 compatibility. */
     {
         static const uint8_t  kExpMode[]   = { 1u, 1u, 1u, 1u, 1u, 1u, 0u, 0u };
@@ -2952,6 +3078,42 @@ int main(void)
         }
         assert(strstr(g_log_buf, "PRECAP_CP_RESTART"));
         printf("[PASS 56] Two independently verified CP restarts restore hooks and seed a fresh RAW baseline\n");
+    }
+    {
+        /* A CP restart clears the CP pool counts. The AP count of freed RAW units is not used
+         * before it matches them again. */
+        mock_reset();
+        seed_full_valid_a6700(1);
+        assert(pilot_module_init(&api) == PILOT_STATUS_OK);
+        opts = stage4_test_get_options(&n_opt);
+        struct mem_region *pl = find_cp(0x0198AE7Cull, 56u);
+        memset(pl->data, 0, 56u);
+        pl->data[0x24] = 24u;
+        pl->data[0x1C] = 10u;
+        g_raw_freed = 10u;
+        opts[0].value = 1; opts[0].on_change(&opts[0], NULL);
+        assert(find_cp(CP_HOOKS_STATE_BASE, 512u)->data[0x144] == 10u);
+        assert(stage4_test_reconcile_step() == 0); /* idle match: 10 and 10 */
+        uint8_t saved_gate[4];
+        memcpy(saved_gate, find_cp(0x0199EF90ull, 4u)->data, sizeof(saved_gate));
+        saved_gate[0] &= (uint8_t)~0x10u;
+
+        g_cp_region_cnt = 0;
+        g_ap_cnt = 0;
+        seed_full_valid_a6700(1);
+        memcpy(find_cp(0x0199EF90ull, 4u)->data, saved_gate, sizeof(saved_gate));
+        pl = find_cp(0x0198AE7Cull, 56u);
+        memset(pl->data, 0, 56u);
+        pl->data[0x24] = 24u;
+        stage4_test_apply_memory_mode(0);
+        assert(strstr(g_log_buf, "PRECAP_CP_RESTART") && opts[0].value == 1);
+
+        g_recall_af = 1u;
+        pl->data[0x1C] = 14u;
+        g_raw_freed = 12u;                         /* 2 units freed since the restart */
+        assert(stage4_test_reconcile_step() == 0);
+        assert(find_cp(CP_HOOKS_STATE_BASE, 512u)->data[0x144] == 0u);
+        printf("[PASS 56b] A CP restart stops the use of the freed RAW count until both counts match\n");
     }
     {
         mock_reset();

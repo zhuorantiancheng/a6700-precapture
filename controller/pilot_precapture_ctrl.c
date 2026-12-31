@@ -219,6 +219,14 @@ static int g_shutter_owned_dial = -1; /* guarded by g_cp_lock */
 static uintptr_t g_wbuf_s1_off = PROP_WRITING_BUF_S1_FALLBACK;
 static uintptr_t g_wbuf_s2_off = PROP_WRITING_BUF_S2_FALLBACK;
 
+/* 0x0948: data_raw_buffer_free_total_num_mp ({set} slot): RAW pool units of saved photos
+ * that were freed since boot. appFw blocks the next shot when
+ * CP alloc - CP free - this value reaches the pool limit (0x02C67D30). */
+#define PROP_RAW_FREED_ACCESSOR 0x02F80CB8u
+#define PROP_RAW_FREED_FALLBACK 0x08D3D348u
+
+static uintptr_t g_raw_freed_off = PROP_RAW_FREED_FALLBACK;
+
 /* 0x05EA: setting_language ({set} slot, 32-bit enum). Read-only.
  * Verified on ILCE-6700 Ver.2.00: 0x00 = English, 0x19 = Simplified Chinese. */
 #define PROP_LANG_ACCESSOR      0x02F79714u
@@ -295,6 +303,7 @@ static void init_play_field_offsets(void)
     g_reg_act_off = PROP_DB_REG_ACT_FALLBACK;
     g_wbuf_s1_off = PROP_WRITING_BUF_S1_FALLBACK;
     g_wbuf_s2_off = PROP_WRITING_BUF_S2_FALLBACK;
+    g_raw_freed_off = PROP_RAW_FREED_FALLBACK;
     g_lang_off = PROP_LANG_FALLBACK;
 }
 
@@ -1040,6 +1049,8 @@ static int g_reconcile_running = 0;
 static int g_photo_key_running;          /* guarded by g_state_lock */
 static uint32_t g_reconcile_idle_ticks = 0u; /* guarded by g_cp_lock */
 static uint32_t g_reconcile_last_u = 0u;     /* guarded by g_cp_lock */
+static int g_raw_freed_ok;                   /* guarded by g_cp_lock; 0x0948 matched CP while idle */
+static uint32_t g_raw_freed_last;            /* guarded by g_cp_lock */
 static void start_raw_reconcile_worker(void);
 
 static PilotUiOption g_menu_options[MENU_OPT_COUNT];
@@ -1998,6 +2009,29 @@ static int precap_read_armed_drive(const PilotApi *api)
     return mode <= 3u ? (int)mode : -1;
 }
 
+static int ap_read_raw_freed(const PilotApi *api, uintptr_t base, uint32_t *freed_out)
+{
+    uint8_t b4[4];
+    if (!api->memory_read || base == 0u ||
+        api->memory_read(base + g_raw_freed_off, b4, sizeof(b4)) != PILOT_STATUS_OK)
+        return 0;
+    *freed_out = rd_u32_le(b4, 0u);
+    return 1;
+}
+
+/* Returns 1 when AP takes or registers a photo. */
+static int ap_is_shooting(const PilotApi *api, uintptr_t base)
+{
+    const uintptr_t off[] = { g_reg_set_off, g_play_gate_off[GATE_STILL_IMG_SHOOT],
+                              g_play_gate_off[GATE_STILL_SHOOT] };
+    uint8_t b4[4];
+    for (size_t i = 0; i < sizeof(off) / sizeof(off[0]); ++i)
+        if (api->memory_read(base + off[i], b4, sizeof(b4)) == PILOT_STATUS_OK &&
+            rd_u32_le(b4, 0u) != 0u)
+            return 1;
+    return 0;
+}
+
 /* Returns 1 when all readable AP shooting/registration/SD-write indicators are idle. */
 static int ap_check_write_idle(const PilotApi *api, uintptr_t base,
                                uint32_t *wbuf_total_out, int *wbuf_known_out)
@@ -2012,16 +2046,9 @@ static int ap_check_write_idle(const PilotApi *api, uintptr_t base,
 
     if (api && api->memory_read && base != 0u) {
         uint8_t b4[4] = { 0 };
-        if (api->memory_read(base + g_reg_set_off, b4, sizeof(b4)) == PILOT_STATUS_OK &&
-            rd_u32_le(b4, 0u) != 0u)
+        if (ap_is_shooting(api, base))
             idle = 0;
         if (api->memory_read(base + g_play_gate_off[GATE_AF_ON], b4, sizeof(b4)) == PILOT_STATUS_OK &&
-            rd_u32_le(b4, 0u) != 0u)
-            idle = 0;
-        if (api->memory_read(base + g_play_gate_off[GATE_STILL_IMG_SHOOT], b4, sizeof(b4)) == PILOT_STATUS_OK &&
-            rd_u32_le(b4, 0u) != 0u)
-            idle = 0;
-        if (api->memory_read(base + g_play_gate_off[GATE_STILL_SHOOT], b4, sizeof(b4)) == PILOT_STATUS_OK &&
             rd_u32_le(b4, 0u) != 0u)
             idle = 0;
     }
@@ -2455,6 +2482,7 @@ static int apply_cp_precap_state_impl(int want_arm, int restore_mechanical,
         g_precap_cp_restart_pending = 0;
         g_reconcile_idle_ticks = 0u;
         g_reconcile_last_u = 0u;
+        g_raw_freed_ok = 0;
         {
             char msg[160];
             snprintf(msg, sizeof(msg), "G_F0..3 %02x%02x%02x%02x -> 00000000 (hooks kept for safe drain)",
@@ -2788,6 +2816,7 @@ static int apply_cp_precap_state_impl(int want_arm, int restore_mechanical,
     }
 
     if (!was_armed || g_precap_cp_restart_pending) {
+        g_raw_freed_ok = 0; /* a CP restart also clears the CP pool counts */
         char tail_status[128];
         if (!fix_sites_install(api, init_lamp_cnt, init_raw_u_base, tail_status, sizeof(tail_status))) {
             log_event("WARN", "FIX_SITES_ARM_FAIL", tail_status);
@@ -3155,6 +3184,7 @@ static int unhook_cp_ram_to_stock_impl(char *toast_out, size_t toast_cap)
     }
     g_reconcile_idle_ticks = 0u;
     g_reconcile_last_u = 0u;
+    g_raw_freed_ok = 0;
 
     uint32_t post_mask = 0xFFu;
     if (inspect_hook_sites(api, &post_mask) != 0 || post_mask != 0u) {
@@ -3566,6 +3596,7 @@ struct pipe_snap {
     uint32_t raw_u_base;
     uint32_t wbuf_cnt;
     uint8_t  wbuf_ok;
+    uint32_t raw_freed;
     uint32_t m_6604, m_6608, budget_660c, cnt_6618;
     enum cp_state_kind state_kind;
     uint32_t preq, vdf_pub, vdf_hit, vdf_pass, vdf_ovw, raw_prn, tok;
@@ -4078,6 +4109,7 @@ static int collect_sample_impl(const PilotApi *api, struct pipe_snap *snap)
             int wbuf_ok = 0;
             ap_read_wbuf(api, base, &snap->wbuf_cnt, &wbuf_ok);
             snap->wbuf_ok = (uint8_t)(wbuf_ok ? 1u : 0u);
+            (void)ap_read_raw_freed(api, base, &snap->raw_freed);
         }
     }
     read_ap_batch_view(api, g_appfw_base, &snap->ap);
@@ -4112,6 +4144,7 @@ static int snap_equal(const struct pipe_snap *a, const struct pipe_snap *b)
            a->inf == b->inf &&
            a->p_alloc == b->p_alloc && a->p_free == b->p_free && a->p_lim == b->p_lim && a->p_ref == b->p_ref &&
            a->raw_u_base == b->raw_u_base && a->wbuf_cnt == b->wbuf_cnt && a->wbuf_ok == b->wbuf_ok &&
+           a->raw_freed == b->raw_freed &&
            a->m_6604 == b->m_6604 && a->m_6608 == b->m_6608 &&
            a->budget_660c == b->budget_660c && a->cnt_6618 == b->cnt_6618 &&
            a->state_kind == b->state_kind &&
@@ -4173,7 +4206,7 @@ static void collect_emit_line(const PilotApi *api, uint32_t t_ms, const struct p
     snprintf(line, sizeof(line),
              "[T=%06ums] mono_ms=%llu cap=0x%x d37=%u d3C=%u d30=%s "
              "G=%02x%02x%02x%02x ctrl=(st=%u,q=%u,m=%u,lim=%u) "
-             "ts=(en=%u,cnt=%u) inf=%u pool=(a=%u,f=%u,u=%u,lim=%u,ref=%u) rbase=%u wbuf=%s "
+             "ts=(en=%u,cnt=%u) inf=%u pool=(a=%u,f=%u,u=%u,lim=%u,ref=%u) rbase=%u wbuf=%s freed=%u "
              "sess=(v=%u,%u,%u p=%u,%u,%u) "
              "acct=(m04=%u,m08=%u,bud=%u,c18=%u) drive=(type=%d,speed=%d,frame_mode=%d) 1b3d=%s cp_state=%s "
              "s4=(preq=%u,vdf=%u/%u,ovw=%u,prn=%u,tok=%u) pass=%u g73=%s rx=%s "
@@ -4186,7 +4219,7 @@ static void collect_emit_line(const PilotApi *api, uint32_t t_ms, const struct p
              (unsigned)s->ctrl_st, (unsigned)s->ctrl_q, (unsigned)s->ctrl_m, (unsigned)s->ctrl_lim,
              (unsigned)s->ts_en, (unsigned)s->ts_cnt, (unsigned)s->inf,
              (unsigned)s->p_alloc, (unsigned)s->p_free, (unsigned)p_used, (unsigned)s->p_lim, (unsigned)s->p_ref,
-             (unsigned)s->raw_u_base, wbufbuf,
+             (unsigned)s->raw_u_base, wbufbuf, (unsigned)s->raw_freed,
              (unsigned)s->sess_v[0], (unsigned)s->sess_v[1], (unsigned)s->sess_v[2],
              (unsigned)s->sess_p[0], (unsigned)s->sess_p[1], (unsigned)s->sess_p[2],
              (unsigned)s->m_6604, (unsigned)s->m_6608,
@@ -4409,12 +4442,14 @@ static void resolve_play_field_offsets(const PilotApi *api, uintptr_t base)
         }
     }
 
-    /* SD writing-buffer image counts (0x0998 slot1 / 0x0999 slot2), same treatment. */
+    /* SD writing-buffer image counts (0x0998 slot1 / 0x0999 slot2) and freed RAW units
+     * (0x0948), same treatment. */
     {
-        static const uintptr_t acc[2] = { PROP_WRITING_BUF_S1_ACCESSOR,
-                                          PROP_WRITING_BUF_S2_ACCESSOR };
-        uintptr_t *dst[2] = { &g_wbuf_s1_off, &g_wbuf_s2_off };
-        for (size_t k = 0; k < 2u; ++k) {
+        static const uintptr_t acc[3] = { PROP_WRITING_BUF_S1_ACCESSOR,
+                                          PROP_WRITING_BUF_S2_ACCESSOR,
+                                          PROP_RAW_FREED_ACCESSOR };
+        uintptr_t *dst[3] = { &g_wbuf_s1_off, &g_wbuf_s2_off, &g_raw_freed_off };
+        for (size_t k = 0; k < 3u; ++k) {
             uint8_t code[28];
             if (api->memory_read(base + acc[k], code, sizeof(code)) != PILOT_STATUS_OK)
                 continue;
@@ -5078,14 +5113,50 @@ static void *collect_worker(void *unused)
     return NULL;
 }
 
-/* Reconcile CP raw_u_base (0x01ABD944) once CP capture pipeline and AP SD write
- * buffers are both stably idle. Works identically whether Collect Mode is ON or OFF.
- * Returns: 1=updated raw_u_base, 0=no-op (busy/unchanged/stabilizing), -1=stop worker. */
 static int memory_slot_for_dial(int dial);
 static int remember_manual_precap(int dial, int armed);
 static void memory_observe_shutter_change(void);
 static int save_memory_changes(void);
 
+/* Raise raw_u_base to the RAW units that AP has freed, photo by photo. Runs also while the
+ * card writes and during a half-press; no UIPC traffic while AP takes a photo or when the
+ * count did not change. Caller holds g_cp_lock. Returns 1=updated raw_u_base, 0=no-op. */
+static int raw_base_follow_freed(const PilotApi *api, uintptr_t base)
+{
+    uint32_t freed;
+    if (!g_raw_freed_ok || !ap_read_raw_freed(api, base, &freed) ||
+        freed == g_raw_freed_last || ap_is_shooting(api, base))
+        return 0;
+
+    uint8_t pool[56], base4[4], st320[CP_STATE_TOTAL_BYTES];
+    if (api->cp_mem->read(CP_VA_RAW_POOL_FULL, pool, sizeof(pool)) != PILOT_STATUS_OK ||
+        api->cp_mem->read(CP_VA_RAW_U_BASE, base4, sizeof(base4)) != PILOT_STATUS_OK ||
+        api->cp_mem->read((uint64_t)CP_HOOKS_STATE_BASE, st320, sizeof(st320)) != PILOT_STATUS_OK ||
+        classify_cp_state(st320) != CP_STATE_STAGE4)
+        return 0;
+
+    const uint32_t p_alloc  = rd_u32_le(pool, 0x1Cu);
+    const uint32_t p_free   = rd_u32_le(pool, 0x20u);
+    const uint32_t raw_u    = (p_alloc >= p_free) ? (p_alloc - p_free) : 0u;
+    const uint32_t cur_base = rd_u32_le(base4, 0u);
+    if (freed > raw_u) {
+        /* More freed than taken: do not trust the count before the next idle match. */
+        g_raw_freed_ok = 0;
+        return 0;
+    }
+    if (freed > cur_base) {
+        wr_u32_le(base4, 0u, freed);
+        if (api->cp_mem->write(CP_VA_RAW_U_BASE, base4, sizeof(base4)) != PILOT_STATUS_OK)
+            return 0;
+    }
+    g_raw_freed_last = freed;
+    return freed > cur_base;
+}
+
+/* Reconcile CP raw_u_base (0x01ABD944): photo by photo from the freed RAW count of AP, and in
+ * one step once CP capture pipeline and AP SD write buffers are both stably idle. Works
+ * identically whether Collect Mode is ON or OFF.
+ * Returns: 1=updated raw_u_base, 0=no-op (busy/unchanged/stabilizing), -1=stop worker. */
 static int raw_reconcile_step(const PilotApi *api)
 {
     int rc = 0;
@@ -5127,7 +5198,12 @@ static int raw_reconcile_step(const PilotApi *api)
         goto out;
     }
 
-    /* Check local AP state first: 0 UIPC traffic while shooting or writing to SD. */
+    if (raw_base_follow_freed(api, base)) {
+        rc = 1;
+        goto out;
+    }
+
+    /* Check local AP state first: the rest runs only when AP neither shoots nor writes. */
     uint32_t wbuf_total = 0u;
     int wbuf_known = 0;
     if (!ap_check_write_idle(api, base, &wbuf_total, &wbuf_known)) {
@@ -5161,6 +5237,9 @@ static int raw_reconcile_step(const PilotApi *api)
     if (raw_u == cur_base) {
         g_reconcile_idle_ticks = 0u;
         g_reconcile_last_u = raw_u;
+        /* Nothing is in use now, so a correct AP count has the same value. */
+        g_raw_freed_ok = ap_read_raw_freed(api, base, &g_raw_freed_last) &&
+                         g_raw_freed_last == raw_u;
         goto out;
     }
 
@@ -5958,6 +6037,7 @@ PilotStatus pilot_module_init(const PilotApi *api)
     g_reconcile_running = 0;
     g_reconcile_idle_ticks = 0u;
     g_reconcile_last_u = 0u;
+    g_raw_freed_ok = 0;
     g_ui_registered = 0;
     g_hook_mask = 0;
     g_err_count = 0;
@@ -6079,6 +6159,7 @@ void stage4_test_reset(void)
     g_reconcile_running = 0;
     g_reconcile_idle_ticks = 0u;
     g_reconcile_last_u = 0u;
+    g_raw_freed_ok = 0;
     g_ui_registered = 0;
     g_appfw_base = 0;
     g_ap_matched = 0;
@@ -6109,6 +6190,7 @@ void stage4_test_reset(void)
 }
 int stage4_test_reconcile_step(void) { return raw_reconcile_step(g_api); }
 uintptr_t stage4_test_wbuf_off(int slot) { return slot == 0 ? g_wbuf_s1_off : g_wbuf_s2_off; }
+uintptr_t stage4_test_raw_freed_off(void) { return g_raw_freed_off; }
 uintptr_t stage4_test_lang_off(void) { return g_lang_off; }
 int stage4_test_get_lang(void) { return g_ui_lang; }
 void stage4_test_notify_lang(int lang) { on_ui_lang_change(lang, NULL); }
