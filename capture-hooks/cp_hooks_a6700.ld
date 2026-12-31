@@ -1,7 +1,7 @@
 /*
  * Linker script for Sony ILCE-6700 (Ver.2.00) Stage 4 Pre-Capture CP RAM Hooks.
- * Places code in natively executable .text (r3=0xf, XN=0) at 0x00551200..0x00551543
- * (unused interactive UART debug shell 'bk x/y/z' handlers, 0 external BL/MOVW callers;
+ * Places code in natively executable .text (r3=0xf, XN=0) at 0x005511A0..0x00551BF7
+ * (unused interactive UART debug shell 'bk s/x/y/z' handlers, 0 external BL/MOVW callers;
  *  restored byte-for-byte to stock on Unhook CP RAM and on cold reboot).
  * All stock firmware targets carry bit 0 = 1 (Thumb mode) for exact BL/B.W relocations.
  */
@@ -40,10 +40,16 @@ PROVIDE(sym_send_count          = 0x00B038F6 | 1);
 PROVIDE(sym_send_frame          = 0x00AFAFD8 | 1);
 PROVIDE(sym_post_event          = 0x00AC5FC4 | 1);
 PROVIDE(sym_gate_join           = 0x0046B2F8 | 1);
+PROVIDE(sym_cancel_sub          = 0x0046A752 | 1);
+PROVIDE(sym_cancel_keep         = 0x0046A756 | 1);
+PROVIDE(sym_start_sent          = 0x00AFACAC | 1);
+PROVIDE(sym_count_resume        = 0x0046B336 | 1);
 
 SECTIONS {
-    . = 0x00551200;
+    . = 0x005511A0;
     .text : {
+        *(.text.count)
+        . = ALIGN(32);   /* 0x00551200, checked by build_cp_hooks.sh */
         *(.text.hooks)
         *(.text*)
     }

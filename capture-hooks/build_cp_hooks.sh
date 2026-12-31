@@ -35,9 +35,9 @@ from pathlib import Path
 bin_path, hdr_path, stock_path = map(Path, sys.argv[1:4])
 blob = bin_path.read_bytes()
 stock_img = stock_path.read_bytes()
-CODE_BASE = 0x00551200
+CODE_BASE = 0x005511A0
 CP_IMG_BASE = 0x00108000
-MAX_SLOT_BYTES = 0x00551C50 - CODE_BASE  # 2640 B strictly inside audited UART bk cave (.text, XN=0)
+MAX_SLOT_BYTES = 0x00551BF8 - CODE_BASE  # inside the UART bk cave (.text, XN=0), up to the backup guard
 assert len(blob) <= MAX_SLOT_BYTES, f"Hook blob {len(blob)} exceeds {MAX_SLOT_BYTES} B executable .text slot @ 0x{CODE_BASE:08X}!"
 assert CODE_BASE >= 0x00128000 and CODE_BASE + len(blob) <= 0x00C13000, "Hook code MUST reside strictly inside CP executable .text (XN=0)!"
 
@@ -79,7 +79,11 @@ DRIVE_KIND   = sym_addr("cp_drive_kind_hook")
 DRIVE_CHANGE = sym_addr("cp_drive_change_hook")
 TS_CLASS     = sym_addr("cp_timeshift_class_hook")
 SHUTTER_SWITCH = sym_addr("cp_shutter_switch_hook")
-assert PREQUEUE == CODE_BASE, f"Expected cp_prequeue_hook at 0x{CODE_BASE:08X}, got 0x{PREQUEUE:08X}"
+CANCEL_COUNT = sym_addr("cp_cancel_count_hook")
+START_ONCE   = sym_addr("cp_start_once_hook")
+COUNT_SENT   = sym_addr("cp_count_sent_hook")
+STOCK_MARKER_JOB = 0x00AF12DA  # stock job that creates the end marker of a burst
+assert PREQUEUE == 0x00551200, f"Expected cp_prequeue_hook at 0x00551200, got 0x{PREQUEUE:08X}"
 
 sites = [
     ("CP_HOOK_PREQUEUE",     0x004761B2, PREQUEUE,     bytes.fromhex("d5f8bc0b"), 0x9000),
@@ -91,6 +95,10 @@ sites = [
     ("CP_HOOK_DRIVE_CHANGE", 0x003497A0, DRIVE_CHANGE, bytes.fromhex("90f83200"), 0x9000),
     ("CP_HOOK_TS_CLASS",     0x0047A740, TS_CLASS,     bytes.fromhex("b0b502af"), 0x9000),
     ("CP_HOOK_SHUTTER_SWITCH", 0x004A964C, SHUTTER_SWITCH, bytes.fromhex("9af8f120"), 0x9000),
+    ("CP_HOOK_CANCEL_COUNT", 0x0046A74E, CANCEL_COUNT, bytes.fromhex("022901d3"), 0x9000),
+    ("CP_HOOK_START_ONCE",   0x00AFACA8, START_ONCE,   bytes.fromhex("08f025fe"), 0x9000),
+    ("CP_HOOK_COUNT_SENT",   0x0046B332, COUNT_SENT,   bytes.fromhex("41f20700"), 0x9000),
+    ("CP_HOOK_END_MARKER",   0x00AFDD5C, STOCK_MARKER_JOB, bytes.fromhex("6bf5c0b5"), 0x9000),
 ]
 
 lines = [
@@ -127,7 +135,7 @@ for i in range(0, len(blob), 12):
     lines.append(f"    {chunk},")
 lines.append("};")
 lines.append("")
-lines.append("/* Exact stock bytes of executable .text slot 0x00551200 (UART bk x/y/z) for self-test & exact Unhook restore */")
+lines.append("/* Exact stock bytes of executable .text slot 0x005511A0 (UART bk s/x/y/z) for self-test & exact Unhook restore */")
 lines.append("static const uint8_t CP_HOOKS_STOCK_CAVE[] = {")
 for i in range(0, len(stock_cave), 12):
     chunk = ", ".join(f"0x{b:02X}" for b in stock_cave[i:i+12])

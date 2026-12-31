@@ -32,7 +32,7 @@ def main():
     image_base = 0x00108000
     code = 0x00551BF8
     memcpy = 0x00612240
-    assert 0x00551200 + (src / "cp_hooks_a6700.bin").stat().st_size <= code
+    assert 0x005511A0 + (src / "cp_hooks_a6700.bin").stat().st_size <= code
     for address, expected in ((0x10DF5F0, 0x0199EEA0), (0x10DF638, 0x30072),
                               (0x10DF678, 0x30072), (0x10DF6B8, 0x100)):
         assert struct.unpack_from("<I", stock, address - image_base)[0] == expected

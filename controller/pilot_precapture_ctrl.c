@@ -11,7 +11,7 @@
  *       * AP 9/9 anchors byte-exact;
  *       * CP core 4/4 + 4 hook-site anchors (stock or exact Stage-4 patch);
  *       * CP UIPC v4 base present (2/2 windows);
- *       * Code slot 0x00551200 in CP .text (2640 B max, v5.7.2 layout) stock or exact Stage-4 blob;
+ *       * Code slot 0x005511A0 in CP .text (2648 B max) stock or exact Stage-4 blob;
  *       * Data cave 0x01ABD800 (320 B, dead UART bk .bss) all-zero or exact magic "PRC4".
  *   - Strict arming order (Data state -> Code cave -> 4 branch hooks
  *     [raw_pressure -> lamp_filter -> vdf_token -> prequeue] -> G+0xF0..0xF3 last), with exact
@@ -431,7 +431,7 @@ static const struct cp_anchor kCpCoreAnchors[] = {
 };
 
 /* --- Stage 4 CP RAM hook sites (installed in order, removed in reverse) --- */
-#define CP_HOOK_SITE_COUNT 9u
+#define CP_HOOK_SITE_COUNT 13u
 #define CP_HOOK_ALL_MASK   ((1u << CP_HOOK_SITE_COUNT) - 1u)
 
 struct cp_hook_site {
@@ -488,6 +488,25 @@ static const struct cp_hook_site kCpHookSites[CP_HOOK_SITE_COUNT] = {
     {
         "shutter_switch", CP_HOOK_SHUTTER_SWITCH_SITE,
         CP_WORD_BYTES(CP_HOOK_SHUTTER_SWITCH_STOCK), CP_WORD_BYTES(CP_HOOK_SHUTTER_SWITCH_PATCH),
+    },
+    {
+        "cancel_count", CP_HOOK_CANCEL_COUNT_SITE,
+        CP_WORD_BYTES(CP_HOOK_CANCEL_COUNT_STOCK), CP_WORD_BYTES(CP_HOOK_CANCEL_COUNT_PATCH),
+    },
+    /* count_sent before start_once: a start is only skipped while its count can clear the mark. */
+    {
+        "count_sent", CP_HOOK_COUNT_SENT_SITE,
+        CP_WORD_BYTES(CP_HOOK_COUNT_SENT_STOCK), CP_WORD_BYTES(CP_HOOK_COUNT_SENT_PATCH),
+    },
+    {
+        "start_once", CP_HOOK_START_ONCE_SITE,
+        CP_WORD_BYTES(CP_HOOK_START_ONCE_STOCK), CP_WORD_BYTES(CP_HOOK_START_ONCE_PATCH),
+    },
+    /* The release creates the end marker at once: a queued one can run after the burst object
+     * is cleared, and the CP then writes through a null pointer. */
+    {
+        "end_marker", CP_HOOK_END_MARKER_SITE,
+        CP_WORD_BYTES(CP_HOOK_END_MARKER_STOCK), CP_WORD_BYTES(CP_HOOK_END_MARKER_PATCH),
     },
     {
         "raw_pressure",
@@ -2278,7 +2297,7 @@ static int ensure_cp_hooks_armed(const PilotApi *api, uint32_t headroom,
         }
     }
 
-    /* Stage B: Executable .text code slot 0x00551200 (752 B, XN=0) BEFORE arming any branch hooks */
+    /* Stage B: Executable .text code slot 0x005511A0 (XN=0) BEFORE arming any branch hooks */
     uint8_t cave_cur[CP_HOOKS_CODE_SIZE];
     if (api->cp_mem->read((uint64_t)CP_HOOKS_CODE_BASE, cave_cur, sizeof(cave_cur)) != PILOT_STATUS_OK) {
         snprintf(err_out, err_cap, "failed to read code slot 0x%08x", (unsigned)CP_HOOKS_CODE_BASE);
@@ -3278,7 +3297,7 @@ static void run_startup_selftest_impl(const PilotApi *api)
             log_event("WARN", "CP_UIPC_V4_ABSENT", msg);
         }
 
-        /* Verify executable .text code slot 0x00551200 and state cave CP_HOOKS_STATE_BASE (320 B) */
+        /* Verify executable .text code slot 0x005511A0 and state cave CP_HOOKS_STATE_BASE (320 B) */
         uint8_t cave_code[CP_HOOKS_CODE_SIZE];
         uint8_t cave_data[CP_STATE_TOTAL_BYTES];
         int code_ok = 0, data_ok = 0;
@@ -3287,7 +3306,7 @@ static void run_startup_selftest_impl(const PilotApi *api)
             code_ok = capture_blob || memcmp(cave_code, CP_HOOKS_STOCK_CAVE, sizeof(cave_code)) == 0;
         }
         if (!code_ok) {
-            log_event("ERROR", "CP_CODE_CAVE_DIRTY", "0x00551200 contains unexpected bytes (neither stock nor Stage-4 blob)");
+            log_event("ERROR", "CP_CODE_CAVE_DIRTY", "0x005511A0 contains unexpected bytes (neither stock nor Stage-4 blob)");
         }
         if (api->cp_mem->read((uint64_t)CP_HOOKS_STATE_BASE, cave_data, sizeof(cave_data)) == PILOT_STATUS_OK) {
             state_kind = classify_cp_state(cave_data);

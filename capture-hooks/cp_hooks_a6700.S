@@ -2,7 +2,8 @@
  * Sony ILCE-6700 (Ver.2.00) Stage 4 Pre-Capture CP RAM Hooks (ARMv7-A Cortex-A9 Thumb-2)
  *
  * Linked in natively executable CP .text RAM (0x00128000..0x00C13000, r3=0xf, XN=0):
- *   Code slot: 0x00551200 .. <= 0x00551C4F (<= 2640 B inside audited UART bk dead code, v5.7.2)
+ *   Code slot: 0x005511A0 .. 0x00551BF7 inside UART bk s/x/y/z dead code; the backup guard follows at 0x00551BF8.
+ *   The count hooks take 0x005511A0 .. 0x005511FF, all other hooks start at 0x00551200.
  *   Data RAM:  0x01ABD800 .. 0x01ABFDFF (9,728 B inside dead UART bk .bss scratch 0x01ABD7D8..0x01ABFDFF; 256B/8B aligned, outside VDF::SubsystemDataDev* 0x012066E8..0x0121B5D7, inside UIPC v4 RW .bss 0x011DA000..0x01ACF674)
  *
  * Stock CP patch sites (4 x 4 bytes = 16 bytes total, patched in RAM only via Pilot UIPC v4):
@@ -35,6 +36,7 @@
  * State tail at 0x01ABD940 (STATE_BASE + 0x140):
  *   +0x00 lamp_filtered_cnt     (Stage 4 kind==2 0x1002 calls skipped by cp_lamp_filter_hook)
  *   +0x04 raw_u_base            (AP-reconciled baseline of AP-freed RAW weight subtracted from [0x1C]-[0x20])
+ *   +0x1C start_open_seq        (sequence that sent CAPTURE_START 0x1000 and no count 0x1007 yet)
  */
 
     .syntax unified
@@ -70,6 +72,7 @@
     .equ OFF_DRIVE_ACK,       0x150
     .equ OFF_DRAIN_DRIVE,     0x154
     .equ TRACE_CONTROL,       STATE_BASE + 0x158
+    .equ OFF_START_OPEN_SEQ,  0x15C     /* sequence with a CAPTURE_START but no count yet; 0: none */
     .equ TRACE_RECORDS,       0x01ABF400
     .equ TRACE_CAPACITY,      64
 
@@ -1239,3 +1242,74 @@ cp_trace_mark:
     pop     {r4-r7}
     msr     APSR_nzcvq, r3
     bx      lr
+
+    .section .text.count, "ax", %progbits
+
+/* AP aborts (cont_count_proc_normal, line 1030) when a count 0x1007 arrives and
+ * no burst waits for one. The next three hooks keep one CAPTURE_START per count.
+ *
+ * COMPLETE of a cancelled frame, stock `cmp r1, #2; blo`: the frame count never
+ * drops below 1. A half-press that saves nothing then reports one photo. Let a
+ * pre-capture frame take it to 0, as the stock path does for a discarded frame.
+ * Keep the stock limit while a start waits for its count.
+ * Live: r0 (&count), r1 (count), r5 (frame). */
+    .global cp_cancel_count_hook
+    .thumb_func
+cp_cancel_count_hook:
+    movw    r2, #FRAME_KIND_OFF
+    ldr     r2, [r5, r2]
+    cmp     r2, #2
+    bne     .Lcancel_stock
+    ldr     r2, .Lstart_open_addr
+    ldr     r2, [r2]
+    cbnz    r2, .Lcancel_stock
+    cbz     r1, .Lcancel_keep
+.Lcancel_sub:
+    b.w     sym_cancel_sub
+.Lcancel_stock:
+    cmp     r1, #2
+    bhs     .Lcancel_sub
+.Lcancel_keep:
+    b.w     sym_cancel_keep
+
+/* CAPTURE_START step, stock `bl` of the sender. The queue marks a first saved frame
+ * after every full press, but one count covers the whole sequence. Send no second
+ * start before that count. A failed send returns nonzero and the step runs again.
+ * Live: r0 (packet), r1 (size), r4 (frame), r5 (0, reloaded after the call). */
+    .global cp_start_once_hook
+    .thumb_func
+cp_start_once_hook:
+    movw    r2, #FRAME_KIND_OFF
+    ldr     r2, [r4, r2]
+    cmp     r2, #2
+    bne     .Lstart_send
+    ldr     r5, .Lstart_open_addr
+    ldr     r2, [r5]
+    ldr     r3, [r0, #4]                /* packet sequence id */
+    cmp     r2, r3
+    beq     .Lstart_skip
+    str     r3, [r5]
+.Lstart_send:
+    bl      sym_send_count
+    cbz     r0, .Lstart_done
+    cbz     r5, .Lstart_done
+    movs    r2, #0
+    str     r2, [r5]
+.Lstart_done:
+    b.w     sym_start_sent
+.Lstart_skip:
+    movs    r0, #0
+    b       .Lstart_done
+
+/* Count sender, on the path that builds the 0x1007 packet. Live: r1, r6, r9. */
+    .global cp_count_sent_hook
+    .thumb_func
+cp_count_sent_hook:
+    ldr     r0, .Lstart_open_addr
+    movs    r2, #0
+    str     r2, [r0]
+    movw    r0, #0x1007
+    b.w     sym_count_resume
+    .balign 4
+.Lstart_open_addr:
+    .word   STATE_BASE + OFF_START_OPEN_SEQ

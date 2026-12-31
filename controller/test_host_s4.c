@@ -379,6 +379,14 @@ static void seed_full_valid_a6700(int with_uipc_v4)
     add_cp(CP_HOOK_DRIVE_CHANGE_SITE, (const uint8_t *)&drive_change_stock, 4u);
     add_cp(CP_HOOK_TS_CLASS_SITE, (const uint8_t *)&class_stock, 4u);
     add_cp(CP_HOOK_SHUTTER_SWITCH_SITE, (const uint8_t *)&switch_stock, 4u);
+    const uint8_t s_cancel_count[4] = { 0x02, 0x29, 0x01, 0xd3 };
+    const uint8_t s_count_sent[4] = { 0x41, 0xf2, 0x07, 0x00 };
+    const uint8_t s_start_once[4] = { 0x08, 0xf0, 0x25, 0xfe };
+    const uint8_t s_end_marker[4] = { 0x6b, 0xf5, 0xc0, 0xb5 };
+    add_cp(CP_HOOK_CANCEL_COUNT_SITE, s_cancel_count, 4u);
+    add_cp(CP_HOOK_COUNT_SENT_SITE, s_count_sent, 4u);
+    add_cp(CP_HOOK_START_ONCE_SITE, s_start_once, 4u);
+    add_cp(CP_HOOK_END_MARKER_SITE, s_end_marker, 4u);
     add_cp(0x015BF484ull, drive, sizeof(drive));
     add_cp(CP_HOOK_RAW_PRESSURE_SITE, s_raw, 4u);
     add_cp(CP_HOOK_LAMP_FILTER_SITE, s_lamp, 4u);
@@ -398,7 +406,7 @@ static void seed_full_valid_a6700(int with_uipc_v4)
     add_cp(0x004A7E52ull, with_uipc_v4 ? u_hook_on : u_hook_off, 4u);
     add_cp(0x00C12D68ull, with_uipc_v4 ? u_hdl_on : u_hdl_off, 8u);
 
-    /* Executable .text slot (stock UART bk x/y/z bytes) + zero data state cave */
+    /* Executable .text slot (stock UART bk s/x/y/z bytes) + zero data state cave */
     add_cp(CP_HOOKS_CODE_BASE, CP_HOOKS_STOCK_CAVE, CP_HOOKS_CODE_SIZE);
     add_cp(CP_HOOKS_STATE_BASE, NULL, 512u);  /* + v5.4.0 tail, v5.4.6 tracker */
 
@@ -1000,7 +1008,7 @@ int main(void)
     assert(g_cp_write_cnt == 0 && g_cp_patch_cnt == 0);
     printf("[PASS 2/12] Missing CP UIPC v4 base fails closed (0 writes)\n");
 
-    /* T3: Foreign bytes in executable .text slot 0x00551200 -> Fail-Closed */
+    /* T3: Foreign bytes in executable .text slot 0x005511A0 -> Fail-Closed */
     mock_reset();
     seed_full_valid_a6700(1);
     find_cp(CP_HOOKS_CODE_BASE, 4)->data[12] ^= 0xFFu;
@@ -1024,13 +1032,13 @@ int main(void)
     opts[0].value = 1;
     opts[0].on_change(&opts[0], NULL);
     assert(stage4_test_is_armed() == 1 && stage4_test_hooks_installed() == 1 &&
-           stage4_test_hook_mask() == 0x1FFu);
+           stage4_test_hook_mask() == 0x1FFFu);
     const size_t n_code_chunks = (CP_HOOKS_CODE_SIZE + 255u) / 256u;
-    if (g_write_order_cnt != n_code_chunks + 16u) {
+    if (g_write_order_cnt != n_code_chunks + 20u) {
         for (size_t i = 0; i < g_write_order_cnt; ++i)
             fprintf(stderr, "[DBG] %zu 0x%llx\n", i, (unsigned long long)g_write_order[i]);
     }
-    assert(g_write_order_cnt == n_code_chunks + 16u);
+    assert(g_write_order_cnt == n_code_chunks + 20u);
     assert(g_write_order[0] == CP_HOOKS_STATE_BASE);
     for (size_t c = 0; c < n_code_chunks; ++c)
         assert(g_write_order[1u + c] == CP_HOOKS_CODE_BASE + c * 256u);
@@ -1039,6 +1047,8 @@ int main(void)
     const uint64_t final_writes[] = {
         CP_HOOK_DRIVE_CHANGE_SITE, CP_HOOK_TS_CLASS_SITE,
         CP_HOOK_SHUTTER_SWITCH_SITE,
+        CP_HOOK_CANCEL_COUNT_SITE, CP_HOOK_COUNT_SENT_SITE, CP_HOOK_START_ONCE_SITE,
+        CP_HOOK_END_MARKER_SITE,
         CP_HOOK_RAW_PRESSURE_SITE, CP_HOOK_LAMP_FILTER_SITE,
         CP_HOOK_VDF_TOKEN_SITE, CP_HOOK_PREQUEUE_SITE,
         CP_BACKUP_GUARD_BASE, CP_BACKUP_RAM_SITE, CP_BACKUP_NOTIFY_SITE,
@@ -1047,11 +1057,11 @@ int main(void)
     for (size_t i = 0; i < sizeof(final_writes) / sizeof(final_writes[0]); ++i)
         assert(g_write_order[3u + n_code_chunks + i] == final_writes[i]);
     assert(find_cp(CP_HOOKS_STATE_BASE, 320)->data[4] == 0xFFu);
-    assert(find_cp(CP_HOOKS_STATE_BASE, 320)->data[5] == 1u);
+    assert(find_cp(CP_HOOKS_STATE_BASE, 320)->data[5] == 0x1Fu);
     assert(memcmp(find_cp(CP_HOOKS_CODE_BASE, CP_HOOKS_CODE_SIZE)->data, CP_HOOKS_A6700_BLOB, CP_HOOKS_CODE_SIZE) == 0);
     assert(find_cp(0x0199EF90ull, 4)->data[0] == 0x10u && find_cp(0x0199EF90ull, 4)->data[1] == 0x11u &&
            find_cp(0x0199EF90ull, 4)->data[2] == 0x00u && find_cp(0x0199EF90ull, 4)->data[3] == 5u);
-    printf("[PASS 5/13] ARM order verified (state->%zux<=256B cave->9 hooks->backup guards->tail->drive->G_F0)\n",
+    printf("[PASS 5/13] ARM order verified (state->%zux<=256B cave->13 hooks->backup guards->tail->drive->G_F0)\n",
            n_code_chunks);
 
     /* T6: Stage C partial hook failure (prequeue fails) -> exact reverse rollback, G_F0 untouched */
@@ -1126,7 +1136,11 @@ int main(void)
     assert(memcmp(find_cp(CP_HOOKS_CODE_BASE, CP_HOOKS_CODE_SIZE)->data, CP_HOOKS_A6700_BLOB, CP_HOOKS_CODE_SIZE) == 0);
     assert(find_cp(CP_HOOK_DRIVE_CHANGE_SITE, 4)->data[0] == 0x90u);
     assert(find_cp(CP_HOOK_TS_CLASS_SITE, 4)->data[0] == 0xb0u);
-    printf("[PASS 9/13] Unhook restores 8 stock branches and leaves the detached executable available\n");
+    assert(find_cp(CP_HOOK_CANCEL_COUNT_SITE, 4)->data[0] == 0x02u);
+    assert(find_cp(CP_HOOK_COUNT_SENT_SITE, 4)->data[0] == 0x41u);
+    assert(find_cp(CP_HOOK_START_ONCE_SITE, 4)->data[0] == 0x08u);
+    assert(find_cp(CP_HOOK_END_MARKER_SITE, 4)->data[0] == 0x6bu);
+    printf("[PASS 9/13] Unhook restores all stock branches and leaves the detached executable available\n");
 
     /* T10: Live option updates (Pre-Shoot Range 0.8s + Headroom Balanced 4 & Max 2) update G_F0 and state[0x08] cleanly */
     opts[0].value = 1; opts[0].on_change(&opts[0], NULL);
@@ -2004,6 +2018,10 @@ int main(void)
                 { CP_HOOK_DRIVE_CHANGE_SITE, CP_HOOK_DRIVE_CHANGE_PATCH },
                 { CP_HOOK_TS_CLASS_SITE, CP_HOOK_TS_CLASS_PATCH },
                 { CP_HOOK_SHUTTER_SWITCH_SITE, CP_HOOK_SHUTTER_SWITCH_PATCH },
+                { CP_HOOK_CANCEL_COUNT_SITE, CP_HOOK_CANCEL_COUNT_PATCH },
+                { CP_HOOK_COUNT_SENT_SITE, CP_HOOK_COUNT_SENT_PATCH },
+                { CP_HOOK_START_ONCE_SITE, CP_HOOK_START_ONCE_PATCH },
+                { CP_HOOK_END_MARKER_SITE, CP_HOOK_END_MARKER_PATCH },
                 { CP_HOOK_RAW_PRESSURE_SITE, CP_HOOK_RAW_PRESSURE_PATCH },
                 { CP_HOOK_LAMP_FILTER_SITE,  CP_HOOK_LAMP_FILTER_PATCH  },
                 { CP_HOOK_VDF_TOKEN_SITE,    CP_HOOK_VDF_TOKEN_PATCH    },
@@ -2027,14 +2045,14 @@ int main(void)
             st->data[2] = (uint8_t)((CP_HOOKS_STATE_MAGIC >> 16) & 0xFFu);
             st->data[3] = (uint8_t)((CP_HOOKS_STATE_MAGIC >> 24) & 0xFFu);
             st->data[4] = 0xFFu;
-            st->data[5] = 1u;
+            st->data[5] = 0x1Fu;
             st->data[8] = 6u;
             st->data[12] = 2u;
             struct mem_region *gf = find_cp(0x0199EF90ull, 4u);
             gf->data[0] = 0x10u; gf->data[1] = 0x11u; gf->data[2] = 0x00u; gf->data[3] = 0x05u;
         }
         assert(pilot_module_init(&api) == PILOT_STATUS_OK);
-        assert(stage4_test_is_locked() && stage4_test_hook_mask() == 0x1FFu);
+        assert(stage4_test_is_locked() && stage4_test_hook_mask() == 0x1FFFu);
         assert(g_cp_write_cnt == 0 && g_cp_patch_cnt == 0);
         assert(find_cp(0x0199EF90ull, 4u)->data[0] == 0x10u);
         assert(strstr(g_log_buf, "PRECAP_BOOT_RESIDUAL_LOCK") != NULL);

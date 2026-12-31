@@ -161,6 +161,10 @@ for site, name, stock in (
     (0x003497A0, "CP_HOOK_DRIVE_CHANGE_TARGET", "90f83200"),
     (0x004A964C, "CP_HOOK_SHUTTER_SWITCH_TARGET", "9af8f120"),
     (0x0047A740, "CP_HOOK_TS_CLASS_TARGET", "b0b502af"),
+    (0x0046A74E, "CP_HOOK_CANCEL_COUNT_TARGET", "022901d3"),
+    (0x00AFACA8, "CP_HOOK_START_ONCE_TARGET", "08f025fe"),
+    (0x0046B332, "CP_HOOK_COUNT_SENT_TARGET", "41f20700"),
+    (0x00AFDD5C, "CP_HOOK_END_MARKER_TARGET", "6bf5c0b5"),
 ):
     target = _hdr_u32(name, 0)
     if target:
@@ -632,7 +636,7 @@ class A6700CpSim:
         return r0
 
     def deploy_hooks_via_uipc_v4(self) -> None:
-        """Deploy cp_hooks_a6700.bin (<=2640 B) and arm all 4 hooks purely through UIPC v4!"""
+        """Deploy cp_hooks_a6700.bin (<=2648 B) and arm all 4 hooks purely through UIPC v4!"""
         # Chunk blob into 128 B v4 entries (well within UIPC buffer limit)
         off = 0
         while off < len(HOOKS_BLOB):
@@ -811,7 +815,7 @@ def main():
     # ------------------------------------------------------------------
     # TEST 2: Deploy Stage 4 Hooks via REAL CP UIPC v4 Base Handler!
     # ------------------------------------------------------------------
-    print("\n[Test 2] End-to-end deployment of <=2640 B hooks + 4 x 4B branches through real CP UIPC v4 (0x004A7E52)")
+    print("\n[Test 2] End-to-end deployment of <=2648 B hooks + 4 x 4B branches through real CP UIPC v4 (0x004A7E52)")
     sim = A6700CpSim(with_uipc_base=True)
     sim.init_hook_state(flags=0xF, headroom=6, min_keep=2)
     sim.deploy_hooks_via_uipc_v4()
